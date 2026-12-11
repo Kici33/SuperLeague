@@ -1,6 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Loader2, Package, Play, Shield, Shuffle, Swords, Flame, Lock } from 'lucide-react';
-import { getChampionMasteries, getChampionIconUrl, getChampionSpellMaxOrderIconUrls, getCurrentSummoner, getItemIconUrl, lcuRequest } from '@/lib/lcu-api';
+import { useEffect, useMemo, useState } from 'react';
+import { ArrowDownToLine, ArrowRight, Loader2, Package, Shield, Shuffle, Swords, Flame, Lock } from 'lucide-react';
+import { useLcu } from '@/hooks/useLcu';
+import { useTracking } from '@/hooks/useTracking';
+import { getChampionCatalog } from '@/lib/champion-catalog';
+import { getChampionIconUrl, getChampionSpellMaxOrderIconUrls, getCurrentSummoner, getItemIconUrl, lcuRequest } from '@/lib/lcu-api';
+import { trackingCount, trackingRecords } from '@/lib/tracking-records';
+import type { LcuResponse } from '@/lib/types';
 
 // Champion name lookup from Community Dragon
 let championNames: Record<number, string> = {};
@@ -8,17 +13,9 @@ let championSpellAssetNames: Record<number, Partial<Record<'Q' | 'W' | 'E', stri
 async function loadChampionNames(): Promise<Record<number, string>> {
   if (Object.keys(championNames).length > 0) return championNames;
   try {
-    const res = await fetch('https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/v1/champion-summary.json');
-    const data = await res.json();
-    if (Array.isArray(data)) {
-      data.forEach((c: any) => {
-        if (c.id && c.id !== -1) {
-          championNames[c.id] = c.name ?? c.alias ?? `#${c.id}`;
-        }
-      });
-    }
-  } catch (e) {
-    console.error('Failed to load champion names:', e);
+    for (const champion of await getChampionCatalog()) championNames[champion.id] = champion.name;
+  } catch {
+    // League can supply the roster when CommunityDragon is unavailable.
   }
 
   // Fallback to LCU static assets when external fetch is unavailable.
@@ -190,6 +187,10 @@ type BuildTemplate = {
   coreItems: number[];
   situationalItems: number[];
 };
+
+type RollChampion = { championId: number; championLevel?: number };
+type ItemRoll = BuildTemplate & { uid: string };
+const RUNE_PAGE_NAME = 'SuperLeague · Randomizer';
 
 const BOOTS_POOL = [3158, 3047, 3111, 3006, 3009, 3020];
 
@@ -416,8 +417,17 @@ function placeSpellsByFlashPreference(
     : { first: opposite, second: other };
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, ms));
+function isSuccess(response: LcuResponse) {
+  return response.status >= 200 && response.status < 300;
+}
+
+function readResponse(response: LcuResponse): unknown {
+  if (!isSuccess(response) || !response.body) return null;
+  try {
+    return JSON.parse(response.body);
+  } catch {
+    return null;
+  }
 }
 
 function SpellMaxOrderIcon({
@@ -457,54 +467,47 @@ function SpellMaxOrderIcon({
 }
 
 export default function Randomizer() {
-  const [masteries, setMasteries] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { summoner } = useLcu();
+  const { isLive, snapshot } = useTracking();
+  const livePuuid = summoner?.puuid;
+  const ownMasteries = !livePuuid || isLive ? snapshot?.masteries : null;
   const [excludeMastery10Plus, setExcludeMastery10Plus] = useState(false);
   const [randomizeChampion, setRandomizeChampion] = useState(true);
   const [randomizeRunes, setRandomizeRunes] = useState(true);
   const [randomizeSpells, setRandomizeSpells] = useState(true);
   const [randomizeBuild, setRandomizeBuild] = useState(true);
   const [flashPosition, setFlashPosition] = useState<'D' | 'F'>('D');
-  const [detectedRole, setDetectedRole] = useState<PlayerRole>('UNKNOWN');
-  const [autoApplyEnabled, setAutoApplyEnabled] = useState(false);
-  const [autoApplying, setAutoApplying] = useState(false);
-  const [randomChampion, setRandomChampion] = useState<any | null>(null);
+  const [randomChampion, setRandomChampion] = useState<RollChampion | null>(null);
+  const [banSuggestion, setBanSuggestion] = useState<RollChampion | null>(null);
   const [randomRunePage, setRandomRunePage] = useState<RuneTemplate | null>(null);
   const [perkStyles, setPerkStyles] = useState<PerkStyle[]>([]);
   const [randomSpells, setRandomSpells] = useState<{ first: { id: number; name: string }; second: { id: number; name: string } } | null>(null);
   const [randomSpellMaxOrder, setRandomSpellMaxOrder] = useState<SpellKey[] | null>(null);
-  const [randomBuild, setRandomBuild] = useState<BuildTemplate | null>(null);
+  const [randomBuild, setRandomBuild] = useState<ItemRoll | null>(null);
+  const [importedRunePage, setImportedRunePage] = useState<{ puuid: string; page: RuneTemplate } | null>(null);
+  const [importedItemSet, setImportedItemSet] = useState<{ puuid: string; uid: string } | null>(null);
+  const [rolling, setRolling] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const [feedback, setFeedback] = useState<{ kind: 'idle' | 'success' | 'error' | 'loading'; text: string }>({ kind: 'idle', text: '' });
-  const wasInChampSelectRef = useRef(false);
-  const autoBanDoneRef = useRef(false);
-  const autoPickDoneRef = useRef(false);
-  const banPhaseDetectedRef = useRef(false);
-  const lastBanAttemptRef = useRef(0);
-  const lastBanActionIdRef = useRef<number | null>(null);
-  const pendingAutoLoadoutRef = useRef<{
-    champion: any | null;
-    runePage: RuneTemplate | null;
-    spells: { first: { id: number; name: string }; second: { id: number; name: string } } | null;
-    spellMaxOrder: SpellKey[] | null;
-    build: BuildTemplate | null;
-  } | null>(null);
-  const [, setNamesLoadedTick] = useState(0);
+  const [feedback, setFeedback] = useState('');
+  const [namesLoadedTick, setNamesLoadedTick] = useState(0);
 
   useEffect(() => {
-    loadChampionNames().then(() => setNamesLoadedTick((v) => v + 1));
-    getChampionMasteries().then((m) => {
-      if (Array.isArray(m) && m.length > 0) setMasteries(m);
-      setLoading(false);
-    });
-
-    lcuRequest({ method: 'GET', endpoint: '/lol-perks/v1/styles' }).then((res) => {
-      if (res.status >= 200 && res.status < 300 && res.body) {
-        const data = JSON.parse(res.body);
-        if (Array.isArray(data)) setPerkStyles(data);
-      }
-    }).catch(() => undefined);
+    let active = true;
+    void loadChampionNames().then(() => { if (active) setNamesLoadedTick(value => value + 1); });
+    return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    setPerkStyles([]);
+    if (livePuuid) {
+      void lcuRequest({ method: 'GET', endpoint: '/lol-perks/v1/styles' }).then(response => {
+        const styles = readResponse(response);
+        if (active && Array.isArray(styles)) setPerkStyles(styles);
+      });
+    }
+    return () => { active = false; };
+  }, [livePuuid]);
 
   useEffect(() => {
     const championId = Number(randomChampion?.championId);
@@ -516,14 +519,18 @@ export default function Randomizer() {
       .catch(() => undefined);
   }, [randomChampion]);
 
-  const eligibleMasteries = useMemo(() => {
-    const pool = excludeMastery10Plus
-      ? masteries.filter(m => (m.championLevel ?? 0) < 10)
-      : masteries;
-    return pool.length > 0 ? pool : masteries;
-  }, [masteries, excludeMastery10Plus]);
+  const masteries = useMemo(() => trackingRecords(ownMasteries).flatMap(record => {
+    const championId = trackingCount(record.championId);
+    if (!championId || !Number.isSafeInteger(championId)) return [];
+    return [{ championId, championLevel: trackingCount(record.championLevel) }];
+  }), [ownMasteries]);
 
-  const randomChampionCount = eligibleMasteries.length;
+  const roster = useMemo(() => Object.keys(championNames).map(Number).map(championId => ({ championId })), [namesLoadedTick]);
+  const canFilterMastery = masteries.some(champion => champion.championLevel !== undefined);
+  const pool = masteries.length ? masteries : roster;
+  const eligibleChampions = excludeMastery10Plus && canFilterMastery
+    ? masteries.filter(champion => champion.championLevel !== undefined && champion.championLevel < 10)
+    : pool;
 
   const runeTreeById = useMemo(() => new Map(RUNE_TREES.map(t => [t.id, t.name])), []);
 
@@ -531,22 +538,18 @@ export default function Randomizer() {
     const candidates = ['/lol-champ-select/v1/session', '/lol-champ-select-legacy/v1/session'];
     for (const endpoint of candidates) {
       const res = await lcuRequest({ method: 'GET', endpoint });
-      if (!(res.status >= 200 && res.status < 300 && res.body)) continue;
-      const session = JSON.parse(res.body);
+      const session = readResponse(res) as { localPlayerCellId?: number; myTeam?: unknown[] } | null;
       const localCellId = session?.localPlayerCellId;
+      if (typeof localCellId !== 'number') continue;
       const me = Array.isArray(session?.myTeam)
-        ? session.myTeam.find((m: any) => m?.cellId === localCellId)
+        ? trackingRecords(session.myTeam).find(member => member.cellId === localCellId)
         : null;
-      const role = mapPositionToRole(
-        me?.assignedPosition
+      const position = me?.assignedPosition
         ?? me?.position
         ?? me?.selectedPosition
-        ?? me?.role
-      );
-      setDetectedRole(role);
-      return role;
+        ?? me?.role;
+      return mapPositionToRole(typeof position === 'string' ? position : undefined);
     }
-    setDetectedRole('UNKNOWN');
     return 'UNKNOWN';
   };
 
@@ -631,716 +634,232 @@ export default function Randomizer() {
     return pickOne(RUNE_TEMPLATES);
   };
 
-  const rollLoadout = (roleOverride?: PlayerRole, options?: { commit?: boolean }) => {
-    const role = roleOverride ?? detectedRole;
-    const champion = randomizeChampion && eligibleMasteries.length > 0 ? pickOne(eligibleMasteries) : randomChampion;
-    const runePage = randomizeRunes ? buildRandomRuneTemplate() : randomRunePage;
-    const rolledSpells = randomizeSpells ? randomizeSummonerSpells(role) : randomSpells;
-    const spells = placeSpellsByFlashPreference(rolledSpells, flashPosition);
-    const spellMaxOrder = randomizeSpellMaxOrder();
-
-    let build = randomizeBuild ? buildLegendaryPath(role) : randomBuild;
-
-    if (randomizeBuild && build) {
-      const normalizedStartingItems = getStartingItemsForRole(role);
-
-      build = {
-        ...build,
-        startingItems: normalizedStartingItems,
-      };
-    }
-
-    if (options?.commit !== false) {
-      setRandomChampion(champion ?? null);
-      setRandomRunePage(runePage ?? null);
-      setRandomSpells(spells ?? null);
-      setRandomSpellMaxOrder(spellMaxOrder ?? null);
-      setRandomBuild(build ?? null);
-      setFeedback({ kind: 'success', text: 'Randomized new loadout' });
-    }
-
-    return {
-      champion: champion ?? null,
-      runePage: runePage ?? null,
-      spells: spells ?? null,
-      spellMaxOrder: spellMaxOrder ?? null,
-      build: build ?? null,
-    };
-  };
+  const canImportRunes = Boolean(randomRunePage && (importedRunePage?.puuid !== livePuuid || importedRunePage?.page !== randomRunePage));
+  const itemSet = randomBuild && (importedItemSet?.puuid !== livePuuid || importedItemSet?.uid !== randomBuild.uid) ? randomBuild : null;
+  const canRoll = (randomizeChampion && eligibleChampions.length > 0) || randomizeRunes || randomizeSpells || randomizeBuild;
 
   const randomizeAll = async () => {
-    const role = await detectRoleFromChampSelect();
-    rollLoadout(role);
-  };
-
-  const attemptLcuCandidates = async (candidates: { method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; endpoint: string; body?: any }[]) => {
-    for (const candidate of candidates) {
-      const response = await lcuRequest({
-        method: candidate.method,
-        endpoint: candidate.endpoint,
-        body: candidate.body,
-      });
-      if (response.status >= 200 && response.status < 300) {
-        return response;
-      }
+    setRolling(true);
+    try {
+      const role = livePuuid ? await detectRoleFromChampSelect() : 'UNKNOWN';
+      if (randomizeChampion && eligibleChampions.length > 0) setRandomChampion(pickOne(eligibleChampions));
+      if (randomizeRunes) setRandomRunePage(buildRandomRuneTemplate());
+      if (randomizeSpells) setRandomSpells(placeSpellsByFlashPreference(randomizeSummonerSpells(role), flashPosition));
+      if (randomizeBuild) setRandomBuild({ ...buildLegendaryPath(role), uid: crypto.randomUUID() });
+      setRandomSpellMaxOrder(randomizeSpellMaxOrder());
+      setFeedback('New loadout rolled.');
+    } finally {
+      setRolling(false);
     }
-    return null;
   };
 
-  const getChampSelectState = async () => {
-    const candidates = ['/lol-champ-select/v1/session', '/lol-champ-select-legacy/v1/session'];
-    for (const endpoint of candidates) {
-      const res = await lcuRequest({ method: 'GET', endpoint });
-      if (!(res.status >= 200 && res.status < 300 && res.body)) continue;
-      const session = JSON.parse(res.body);
-      const localCellId = session?.localPlayerCellId;
-      const timerPhase = String(session?.timer?.phase ?? '');
-      const isBanPickPhase = timerPhase === 'BAN_PICK';
-      const actionRounds = Array.isArray(session?.actions) ? session.actions : [];
-      const currentRound = actionRounds.find((round: any) => Array.isArray(round) && round.some((a: any) => a?.isInProgress === true));
-      const currentActions = Array.isArray(currentRound) ? currentRound : [];
-      const isOpenBan = (action: any) => action?.type === 'ban' && action?.completed !== true;
-      const isOpenPick = (action: any) => action?.type === 'pick' && action?.completed !== true;
-
-      const myBan = currentActions.find((action: any) => action?.actorCellId === localCellId && isOpenBan(action));
-      const myPick = currentActions.find((action: any) => action?.actorCellId === localCellId && isOpenPick(action));
-
-      // Ban turn: only proceed during BAN_PICK timer phase, with strict local in-progress action.
-      const banActionInProgress = myBan && myBan?.completed !== true && myBan?.isInProgress === true;
-      const otherBansInProgress = currentActions.some((a: any) => 
-        a?.type === 'ban' && a?.completed !== true && a?.isInProgress === true && a?.actorCellId !== localCellId
-      );
-      const hasBanTurn = isBanPickPhase && banActionInProgress && !otherBansInProgress;
-
-      // Pick turn: my action must be in progress AND no other uncompleted picks are in progress
-      const pickActionInProgress = myPick && myPick?.completed !== true && myPick?.isInProgress === true;
-      const otherPicksInProgress = currentActions.some((a: any) => 
-        a?.type === 'pick' && a?.completed !== true && a?.isInProgress === true && a?.actorCellId !== localCellId
-      );
-      const hasPickTurn = pickActionInProgress && !otherPicksInProgress;
-
-      return {
-        endpoint,
-        session,
-        timerPhase,
-        isBanPickPhase,
-        banAction: myBan,
-        pickAction: myPick,
-        hasOpenBan: hasBanTurn,
-        hasOpenPick: hasPickTurn,
-      };
-    }
-    return null;
+  const suggestBan = () => {
+    const banPool = roster.length > 0 ? roster : pool;
+    if (banPool.length > 0) setBanSuggestion(pickOne(banPool));
   };
 
-  const exportRunes = async (runePage: RuneTemplate | null, champion: any | null) => {
-    if (!runePage) return false;
-    const currentPage = await lcuRequest({ method: 'GET', endpoint: '/lol-perks/v1/currentpage' });
-    const currentPageData = currentPage.status === 200 && currentPage.body ? JSON.parse(currentPage.body) : {};
-    const championName = champion ? getChampionName(champion.championId) : 'Random';
-    const pagePayload = {
-      name: `SuperLeague · ${championName} · ${runePage.name}`,
-      primaryStyleId: runePage.primaryStyleId,
-      subStyleId: runePage.subStyleId,
-      selectedPerkIds: runePage.selectedPerkIds,
-      current: true,
+  const importRunes = async (runes: RuneTemplate, puuid: string) => {
+    const pages = readResponse(await lcuRequest({ method: 'GET', endpoint: '/lol-perks/v1/pages' }));
+    if (!Array.isArray(pages)) return false;
+    const existing = trackingRecords(pages).find(page => (
+      page.name === RUNE_PAGE_NAME && page.isEditable === true
+      && typeof page.id === 'number' && Number.isSafeInteger(page.id) && page.id > 0
+    ));
+    if ((await getCurrentSummoner())?.puuid !== puuid) return false;
+    const body = {
+      name: RUNE_PAGE_NAME,
+      primaryStyleId: runes.primaryStyleId,
+      subStyleId: runes.subStyleId,
+      selectedPerkIds: runes.selectedPerkIds,
+      current: existing?.current === true,
     };
-
-    const updated = currentPageData?.id
-      ? await attemptLcuCandidates([
-          {
-            method: 'PUT',
-            endpoint: `/lol-perks/v1/pages/${currentPageData.id}`,
-            body: { ...pagePayload, id: currentPageData.id },
-          },
-          { method: 'POST', endpoint: '/lol-perks/v1/pages', body: pagePayload },
-        ])
-      : await attemptLcuCandidates([
-          { method: 'POST', endpoint: '/lol-perks/v1/pages', body: pagePayload },
-        ]);
-
-    if (!updated) return false;
-
-    const verify = await lcuRequest({ method: 'GET', endpoint: '/lol-perks/v1/currentpage' });
-    if (verify.status >= 200 && verify.status < 300 && verify.body) {
-      const selected = JSON.parse(verify.body);
-      const selectedIds = Array.isArray(selected?.selectedPerkIds)
-        ? selected.selectedPerkIds.map((id: any) => Number(id)).filter((id: number) => Number.isFinite(id))
-        : [];
-      const expectedIds = runePage.selectedPerkIds
-        .map((id) => Number(id))
-        .filter((id) => Number.isFinite(id));
-      const selectedSet = new Set(selectedIds);
-      const expectedSet = new Set(expectedIds);
-      const samePerks = selectedSet.size === expectedSet.size
-        && [...expectedSet].every((id) => selectedSet.has(id));
-      if (!samePerks) return false;
-    }
-
-    return true;
+    const response = existing
+      ? await lcuRequest({ method: 'PUT', endpoint: `/lol-perks/v1/pages/${existing.id}`, body: { ...body, id: existing.id } })
+      : await lcuRequest({ method: 'POST', endpoint: '/lol-perks/v1/pages', body });
+    return isSuccess(response);
   };
 
-  const exportChampionToClient = async (
-    champion: any | null,
-    runePage: RuneTemplate | null,
-    spells: { first: { id: number; name: string }; second: { id: number; name: string } } | null,
-  ) => {
-    if (!champion) return false;
-    let sessionPath = '/lol-champ-select/v1/session';
-    let mySelectionPath = '/lol-champ-select/v1/session/my-selection';
-    let session = await lcuRequest({ method: 'GET', endpoint: sessionPath });
-    if (!(session.status >= 200 && session.status < 300 && session.body)) {
-      sessionPath = '/lol-champ-select-legacy/v1/session';
-      mySelectionPath = '/lol-champ-select-legacy/v1/session/my-selection';
-      session = await lcuRequest({ method: 'GET', endpoint: sessionPath });
-    }
-    if (!(session.status >= 200 && session.status < 300 && session.body)) return false;
+  const importItems = async (build: ItemRoll, puuid: string) => {
+    const current = await getCurrentSummoner();
+    const summonerId = current?.summonerId;
+    if (current?.puuid !== puuid || !summonerId || !Number.isSafeInteger(summonerId)) return false;
+    const endpoint = `/lol-item-sets/v1/item-sets/${summonerId}/sets`;
+    const data = readResponse(await lcuRequest({ method: 'GET', endpoint })) as { itemSets?: unknown[] } | null;
+    if (!data || !Array.isArray(data.itemSets)) return false;
+    if (trackingRecords(data.itemSets).some(set => set.uid === build.uid)) return true;
 
-    const data = JSON.parse(session.body);
-    const actions = Array.isArray(data.actions) ? data.actions.flat() : [];
-    const localCellId = data.localPlayerCellId;
-    const myAction = actions.find((action: any) => action.actorCellId === localCellId && action.type === 'pick' && !action.completed)
-      ?? actions.find((action: any) => !action.completed);
-
-    const championId = champion.championId;
-    const spell1Id = spells?.first?.id ?? 4;
-    const spell2Id = spells?.second?.id ?? 14;
-
-    const mySelection = await attemptLcuCandidates([
-      {
-        method: 'PATCH',
-        endpoint: mySelectionPath,
-        body: {
-          championId,
-          spell1Id,
-          spell2Id,
-          selectedPerkIds: runePage?.selectedPerkIds ?? [],
-        },
-      },
-      {
-        method: 'PUT',
-        endpoint: mySelectionPath,
-        body: {
-          championId,
-          spell1Id,
-          spell2Id,
-          selectedPerkIds: runePage?.selectedPerkIds ?? [],
-        },
-      },
-    ]);
-
-    const actionPatchPayload = (action: any) => ({
-      ...action,
-      championId,
-      completed: true,
-    });
-
-    const hasActionId = (action: any) => action && action.id !== undefined && action.id !== null;
-
-    let lockAction = hasActionId(myAction)
-      ? await attemptLcuCandidates([
-          {
-            method: 'PATCH',
-            endpoint: `${sessionPath}/actions/${myAction.id}`,
-            body: actionPatchPayload(myAction),
-          },
-          {
-            method: 'PATCH',
-            endpoint: `${sessionPath}/actions/${myAction.id}`,
-            body: { completed: true },
-          },
-          {
-            method: 'PATCH',
-            endpoint: `${sessionPath}/actions/${myAction.id}`,
-            body: { championId, completed: true },
-          },
-          {
-            method: 'POST',
-            endpoint: `${sessionPath}/actions/${myAction.id}/complete`,
-            body: {},
-          },
-        ])
-      : null;
-
-    // If it's not our action yet, keep polling briefly and lock as soon as the pick action opens.
-    if (!lockAction) {
-      for (let i = 0; i < 30; i++) {
-        await delay(1000);
-        const sessionPoll = await lcuRequest({ method: 'GET', endpoint: sessionPath });
-        if (!(sessionPoll.status >= 200 && sessionPoll.status < 300 && sessionPoll.body)) continue;
-        const polled = JSON.parse(sessionPoll.body);
-        const polledActions = Array.isArray(polled.actions) ? polled.actions.flat() : [];
-        const pickAction = polledActions.find((action: any) => action.actorCellId === polled.localPlayerCellId && action.type === 'pick' && !action.completed);
-        if (!hasActionId(pickAction)) continue;
-
-        lockAction = await attemptLcuCandidates([
-          {
-            method: 'PATCH',
-            endpoint: `${sessionPath}/actions/${pickAction.id}`,
-            body: actionPatchPayload(pickAction),
-          },
-          {
-            method: 'PATCH',
-            endpoint: `${sessionPath}/actions/${pickAction.id}`,
-            body: { completed: true },
-          },
-          {
-            method: 'PATCH',
-            endpoint: `${sessionPath}/actions/${pickAction.id}`,
-            body: { championId, completed: true },
-          },
-          {
-            method: 'POST',
-            endpoint: `${sessionPath}/actions/${pickAction.id}/complete`,
-            body: {},
-          },
-        ]);
-
-        if (lockAction) break;
-      }
-    }
-
-    const lockRequired = hasActionId(myAction);
-    return Boolean(mySelection) && (!lockRequired || Boolean(lockAction));
-  };
-
-  const exportBuildToClient = async (build: BuildTemplate | null, champion: any | null) => {
-    if (!build) return false;
-    const summoner = await getCurrentSummoner();
-    const accountId = summoner?.accountId ?? summoner?.summonerId ?? 0;
-    const buildSet = {
-      accountId,
-      itemSets: [{
+    const response = await lcuRequest({
+      method: 'POST',
+      endpoint,
+      body: {
         title: `SuperLeague · ${build.name}`,
         type: 'custom',
         map: 'SR',
         mode: 'CLASSIC',
-        priority: 0,
         sortrank: 0,
-        blocks: [
-          { type: 'Starting', items: build.startingItems.map((id) => ({ id: String(id), count: 1 })) },
-          { type: 'Core', items: build.coreItems.map((id) => ({ id: String(id), count: 1 })) },
-          { type: 'Situational', items: build.situationalItems.map((id) => ({ id: String(id), count: 1 })) },
-        ],
-        associatedChampions: champion ? [champion.championId] : [],
+        uid: build.uid,
+        associatedChampions: randomChampion ? [randomChampion.championId] : [],
         associatedMaps: [11],
-      }],
-    };
-
-    const summonerId = summoner?.summonerId ?? null;
-    const candidates = [
-      ...(accountId ? [{ method: 'PUT' as const, endpoint: `/lol-item-sets/v1/item-sets/${accountId}/sets`, body: buildSet }] : []),
-      ...(summonerId ? [{ method: 'PUT' as const, endpoint: `/lol-item-sets/v1/item-sets/${summonerId}/sets`, body: buildSet }] : []),
-      { method: 'POST' as const, endpoint: '/lol-item-sets/v1/item-sets', body: buildSet },
-      { method: 'PUT' as const, endpoint: '/lol-item-sets/v1/item-sets', body: buildSet },
-    ];
-
-    const applied = await attemptLcuCandidates(candidates);
-    if (!applied) {
-      await navigator.clipboard.writeText(JSON.stringify(buildSet, null, 2));
-      return false;
-    }
-
-    return true;
+        preferredItemSlots: [],
+        startedFrom: 'blank',
+        blocks: [
+          { type: 'Starting', items: build.startingItems },
+          { type: 'Core', items: build.coreItems },
+          { type: 'Situational', items: build.situationalItems },
+        ].filter(block => block.items.length > 0).map(block => ({
+          type: block.type,
+          items: block.items.map(id => ({ id: String(id), count: 1 })),
+          hideIfSummonerSpell: '',
+          showIfSummonerSpell: '',
+        })),
+      },
+    });
+    return isSuccess(response);
   };
 
-  const exportEverything = async (rolled?: {
-    champion: any | null;
-    runePage: RuneTemplate | null;
-    spells: { first: { id: number; name: string }; second: { id: number; name: string } } | null;
-    spellMaxOrder: SpellKey[] | null;
-    build: BuildTemplate | null;
-  }) => {
-    if (exporting) return;
+  const importLoadout = async () => {
+    if (!livePuuid || exporting || (!canImportRunes && !itemSet)) return;
     setExporting(true);
-    setFeedback({ kind: 'loading', text: 'Exporting to client…' });
+    setFeedback('Importing loadout…');
+    const outcomes: { label: string; ok: boolean }[] = [];
 
     try {
-      const champion = rolled?.champion ?? randomChampion;
-      const runePage = rolled?.runePage ?? randomRunePage;
-      const spells = rolled?.spells ?? randomSpells;
-      const spellMaxOrder = rolled?.spellMaxOrder ?? randomSpellMaxOrder;
-      const build = rolled?.build ?? randomBuild;
-
-      const phaseResponse = await lcuRequest({ method: 'GET', endpoint: '/lol-gameflow/v1/gameflow-phase' });
-      const phase = phaseResponse.status === 200 && phaseResponse.body ? String(JSON.parse(phaseResponse.body)) : 'Unknown';
-
-      const runeOk = await exportRunes(runePage, champion);
-      const champOk = randomizeChampion ? await exportChampionToClient(champion, runePage, spells) : true;
-      const buildOk = randomizeBuild ? await exportBuildToClient(build, champion) : true;
-
-      setFeedback({
-        kind: 'success',
-        text: [
-          runeOk ? 'runes applied' : 'runes failed',
-          champOk ? 'champion applied' : `champion skipped (${phase})`,
-          buildOk ? 'build exported' : 'build copied',
-        ].join(' · '),
-      });
-    } catch (error) {
-      console.error(error);
-      setFeedback({ kind: 'error', text: 'Export failed. Check the League client is open.' });
+      if (canImportRunes && randomRunePage) {
+        const ok = await importRunes(randomRunePage, livePuuid).catch(() => false);
+        outcomes.push({ label: 'Rune page', ok });
+        if (ok) setImportedRunePage({ puuid: livePuuid, page: randomRunePage });
+      }
+      if (itemSet) {
+        const ok = await importItems(itemSet, livePuuid).catch(() => false);
+        outcomes.push({ label: 'Item set', ok });
+        if (ok) setImportedItemSet({ puuid: livePuuid, uid: itemSet.uid });
+      }
+      setFeedback(outcomes.map(({ label, ok }) => `${label} ${ok ? 'imported' : 'could not be imported'}.`).join(' '));
     } finally {
       setExporting(false);
     }
   };
-
-  const autoApplyMysteryFlow = async () => {
-    if (exporting) return;
-    setExporting(true);
-
-    try {
-      const state = await getChampSelectState();
-      if (!state) {
-        setFeedback({ kind: 'error', text: 'Not in champ select' });
-        return;
-      }
-
-      // Detect when timer confirms BAN_PICK has started.
-      if (state.isBanPickPhase) {
-        banPhaseDetectedRef.current = true;
-      }
-
-      if (!pendingAutoLoadoutRef.current) {
-        const role = await detectRoleFromChampSelect();
-        pendingAutoLoadoutRef.current = rollLoadout(role, { commit: false });
-      }
-      const pending = pendingAutoLoadoutRef.current;
-      if (!pending) return;
-
-      // Ban: only attempt if ban phase has been detected
-      if (state.hasOpenBan && !autoBanDoneRef.current && banPhaseDetectedRef.current) {
-        const currentBanActionId = state.banAction?.id;
-        const isSameBanAction = currentBanActionId !== undefined && currentBanActionId === lastBanActionIdRef.current;
-        const timeSinceLastAttempt = Date.now() - lastBanAttemptRef.current;
-        
-        if (!isSameBanAction || timeSinceLastAttempt > 3000) {
-          lastBanAttemptRef.current = Date.now();
-          lastBanActionIdRef.current = currentBanActionId ?? null;
-          const banOk = await randomBanChampion({ internal: true, requireInProgress: true });
-          if (banOk) {
-            autoBanDoneRef.current = true;
-            setFeedback({ kind: 'success', text: 'Auto ban completed' });
-          }
-        }
-      }
-
-      if (state.hasOpenPick && !autoPickDoneRef.current) {
-        const champOk = randomizeChampion
-          ? await exportChampionToClient(pending.champion, pending.runePage, pending.spells)
-          : true;
-
-        if (champOk) {
-          setRandomChampion(pending.champion ?? null);
-          setRandomRunePage(pending.runePage ?? null);
-          setRandomSpells(pending.spells ?? null);
-          setRandomSpellMaxOrder(pending.spellMaxOrder ?? null);
-          setRandomBuild(pending.build ?? null);
-
-          const runeOk = await exportRunes(pending.runePage, pending.champion);
-          const buildOk = randomizeBuild ? await exportBuildToClient(pending.build, pending.champion) : true;
-
-          autoPickDoneRef.current = true;
-          setFeedback({
-            kind: 'success',
-            text: [
-              'pick locked',
-              runeOk ? 'runes applied' : 'runes failed',
-              buildOk ? 'build exported' : 'build copied',
-            ].join(' · '),
-          });
-        } else {
-          setFeedback({ kind: 'loading', text: 'Waiting for pick turn...' });
-        }
-      }
-    } catch (error) {
-      console.error(error);
-      setFeedback({ kind: 'error', text: 'Auto apply failed in mystery flow.' });
-    } finally {
-      setExporting(false);
-    }
-  };
-
-  const randomBanChampion = async (options?: { internal?: boolean; requireInProgress?: boolean }) => {
-    const internal = options?.internal === true;
-    const requireInProgress = options?.requireInProgress === true;
-    if (exporting && !internal) return;
-    if (!internal) {
-      setExporting(true);
-      setFeedback({ kind: 'loading', text: 'Trying random ban…' });
-    }
-
-    try {
-      let sessionPath = '/lol-champ-select/v1/session';
-      let session = await lcuRequest({ method: 'GET', endpoint: sessionPath });
-      if (!(session.status >= 200 && session.status < 300 && session.body)) {
-        sessionPath = '/lol-champ-select-legacy/v1/session';
-        session = await lcuRequest({ method: 'GET', endpoint: sessionPath });
-      }
-      if (!(session.status >= 200 && session.status < 300 && session.body)) {
-        setFeedback({ kind: 'error', text: 'Not in champ select' });
-        return false;
-      }
-
-      const data = JSON.parse(session.body);
-      const timerPhase = String(data?.timer?.phase ?? '');
-      if (requireInProgress && timerPhase !== 'BAN_PICK') {
-        if (!internal) setFeedback({ kind: 'error', text: 'Ban phase not started yet' });
-        return false;
-      }
-      const actionRounds = Array.isArray(data.actions) ? data.actions : [];
-      const currentRound = actionRounds.find((round: any) => Array.isArray(round) && round.some((a: any) => a?.isInProgress === true));
-      const currentActions = Array.isArray(currentRound) ? currentRound : [];
-      const actions = actionRounds.flat();
-      const localCellId = data.localPlayerCellId;
-      const hasActionId = (action: any) => action && action.id !== undefined && action.id !== null;
-      const isOpenBan = (action: any) => action?.type === 'ban' && action?.completed !== true;
-      const isInProgressBan = (action: any) => isOpenBan(action) && action?.isInProgress === true;
-
-      const myBan = requireInProgress
-        ? currentActions.find((action: any) => action.actorCellId === localCellId && isInProgressBan(action))
-        : actions.find((action: any) => action.actorCellId === localCellId && isInProgressBan(action))
-          ?? actions.find((action: any) => isInProgressBan(action))
-          ?? actions.find((action: any) => action.actorCellId === localCellId && isOpenBan(action))
-          ?? actions.find((action: any) => isOpenBan(action));
-
-      if (!hasActionId(myBan)) {
-        if (!internal) setFeedback({ kind: 'error', text: 'No open ban action' });
-        return false;
-      }
-
-      const allChampionIds = Object.keys(championNames).map((id) => Number(id)).filter((id) => Number.isFinite(id) && id > 0);
-      const fallbackPool = eligibleMasteries.map((m) => Number(m.championId)).filter((id) => Number.isFinite(id) && id > 0);
-      const banPool = allChampionIds.length > 0 ? allChampionIds : fallbackPool;
-
-      if (banPool.length === 0) {
-        setFeedback({ kind: 'error', text: 'No champions available for ban pool' });
-        return false;
-      }
-
-      const banChampionId = pickOne(banPool);
-      const ban = await attemptLcuCandidates([
-        {
-          method: 'PATCH',
-          endpoint: `${sessionPath}/actions/${myBan.id}`,
-          body: { ...myBan, championId: banChampionId, completed: true },
-        },
-        {
-          method: 'PATCH',
-          endpoint: `${sessionPath}/actions/${myBan.id}`,
-          body: { championId: banChampionId, completed: true },
-        },
-        {
-          method: 'POST',
-          endpoint: `${sessionPath}/actions/${myBan.id}/complete`,
-          body: {},
-        },
-      ]);
-
-      if (ban) {
-        let lockedBanId = banChampionId;
-        try {
-          const fromBody = ban.body ? JSON.parse(ban.body) : null;
-          if (typeof fromBody?.championId === 'number' && fromBody.championId > 0) {
-            lockedBanId = fromBody.championId;
-          } else {
-            const verify = await lcuRequest({ method: 'GET', endpoint: sessionPath });
-            if (verify.status >= 200 && verify.status < 300 && verify.body) {
-              const verified = JSON.parse(verify.body);
-              const verifiedActions = Array.isArray(verified?.actions) ? verified.actions.flat() : [];
-              const lockedAction = verifiedActions.find((a: any) => a?.id === myBan.id);
-              if (typeof lockedAction?.championId === 'number' && lockedAction.championId > 0) {
-                lockedBanId = lockedAction.championId;
-              }
-            }
-          }
-        } catch {
-          // Keep fallback id.
-        }
-
-        const lockedName = await getChampionNameResolved(lockedBanId);
-        setFeedback({ kind: 'success', text: `Random ban locked: ${lockedName}` });
-        return true;
-      } else {
-        setFeedback({ kind: 'error', text: 'Ban failed. Wait for your ban turn.' });
-        return false;
-      }
-    } catch (error) {
-      console.error(error);
-      setFeedback({ kind: 'error', text: 'Ban failed. Check League client state.' });
-      return false;
-    } finally {
-      if (!internal) setExporting(false);
-    }
-  };
-
-  useEffect(() => {
-    if (!autoApplyEnabled) {
-      wasInChampSelectRef.current = false;
-      autoBanDoneRef.current = false;
-      autoPickDoneRef.current = false;
-      pendingAutoLoadoutRef.current = null;
-      return;
-    }
-
-    const interval = setInterval(async () => {
-      if (exporting || autoApplying) return;
-
-      const phaseResponse = await lcuRequest({ method: 'GET', endpoint: '/lol-gameflow/v1/gameflow-phase' });
-      const phase = phaseResponse.status === 200 && phaseResponse.body ? String(JSON.parse(phaseResponse.body)) : 'Unknown';
-      const inChampSelect = phase === 'ChampSelect';
-
-      if (!inChampSelect) {
-        wasInChampSelectRef.current = false;
-        autoBanDoneRef.current = false;
-        autoPickDoneRef.current = false;
-        banPhaseDetectedRef.current = false;
-        lastBanAttemptRef.current = 0;
-        lastBanActionIdRef.current = null;
-        pendingAutoLoadoutRef.current = null;
-        return;
-      }
-
-      wasInChampSelectRef.current = true;
-
-      setAutoApplying(true);
-      try {
-        await autoApplyMysteryFlow();
-      } finally {
-        setAutoApplying(false);
-      }
-    }, 4500);
-
-    return () => clearInterval(interval);
-  }, [
-    autoApplyEnabled,
-    autoApplying,
-    exporting,
-    randomizeChampion,
-    randomizeRunes,
-    randomizeSpells,
-    randomizeBuild,
-    flashPosition,
-    eligibleMasteries,
-    randomChampion,
-    randomRunePage,
-    randomSpells,
-    randomBuild,
-  ]);
 
   const selectedChampionName = randomChampion ? getChampionName(randomChampion.championId) : 'No champion rolled';
   const selectedSpellMaxOrderChampionName = randomChampion ? getChampionName(randomChampion.championId) : null;
 
   return (
-    <div className="p-4 md:p-5 space-y-4 animate-slide-up">
+    <div className="space-y-4">
       <section className="card p-4">
         <div className="flex items-center justify-between gap-3 flex-wrap">
-          <h2 className="text-lg font-bold text-ink-bright">Loadout Randomizer</h2>
+          <h2 className="subheading">Roll a loadout</h2>
           <div className="flex items-center gap-2 flex-wrap">
-            <span className="px-2.5 py-1 rounded-full text-[10px] bg-white/[0.05] border border-white/[0.1] text-ink-ghost">{randomChampionCount} in pool</span>
-            <span className={`px-2.5 py-1 rounded-full text-[10px] border ${excludeMastery10Plus ? 'bg-gold/10 border-gold/30 text-gold' : 'bg-white/[0.05] border-white/[0.1] text-ink-ghost'}`}>
-              <Lock size={10} className="inline-block mr-1" /> M10+ {excludeMastery10Plus ? 'excluded' : 'included'}
-            </span>
+            <span className="badge-muted">{eligibleChampions.length} champions in pool</span>
+            {canFilterMastery && (
+              <span className={excludeMastery10Plus ? 'badge-gold' : 'badge-muted'}>
+                <Lock size={11} /> M10+ {excludeMastery10Plus ? 'excluded' : 'included'}
+              </span>
+            )}
           </div>
         </div>
 
-        <div className="mt-4 grid grid-cols-2 lg:grid-cols-4 gap-2">
+        <div className="mt-4 grid grid-cols-[repeat(auto-fit,minmax(min(100%,137px),1fr))] gap-2">
           <button
-            onClick={randomizeAll}
-            disabled={loading || (!randomizeChampion && !randomizeRunes && !randomizeSpells && !randomizeBuild)}
-            className="px-3 py-2.5 rounded-xl bg-gradient-to-r from-gold via-amber-500 to-teal-500 text-void font-semibold text-xs flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+            type="button"
+            onClick={() => void randomizeAll()}
+            disabled={rolling || exporting || !canRoll}
+            className="btn-primary"
           >
             <Shuffle size={14} /> Roll
           </button>
           <button
-            onClick={() => exportEverything()}
-            disabled={loading || exporting || (!randomizeChampion && !randomizeRunes && !randomizeSpells && !randomizeBuild)}
-            className="px-3 py-2.5 rounded-xl bg-white/[0.04] border border-white/[0.08] text-ink-bright font-semibold text-xs flex items-center justify-center gap-2 hover:bg-white/[0.06] disabled:opacity-50 disabled:cursor-not-allowed"
+            type="button"
+            onClick={() => void importLoadout()}
+            disabled={!livePuuid || rolling || exporting || (!canImportRunes && !itemSet)}
+            className="btn-ghost"
           >
-            {exporting ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />}
-            Apply Now
+            {exporting ? <Loader2 size={14} className="animate-spin" /> : <ArrowDownToLine size={14} />}
+            Import loadout
           </button>
           <button
-            onClick={() => randomBanChampion()}
-            disabled={exporting}
-            className="px-3 py-2.5 rounded-xl bg-white/[0.04] border border-white/[0.08] text-ink-bright font-semibold text-xs flex items-center justify-center gap-2 hover:bg-white/[0.06] disabled:opacity-50 disabled:cursor-not-allowed"
+            type="button"
+            onClick={suggestBan}
+            disabled={roster.length === 0 && pool.length === 0}
+            className="btn-ghost"
           >
-            <Shield size={14} /> Random Ban
-          </button>
-          <button
-            onClick={() => setAutoApplyEnabled((v) => !v)}
-            className={`px-3 py-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 ${autoApplyEnabled ? 'bg-emerald-500/15 text-emerald-200 border-emerald-500/30' : 'bg-white/[0.04] text-ink-bright border-white/[0.08] hover:bg-white/[0.06]'}`}
-          >
-            {autoApplying ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />}
-            Auto Apply: {autoApplyEnabled ? 'On' : 'Off'}
+            <Shield size={14} /> Suggest ban
           </button>
         </div>
 
-        <div className={`mt-3 px-2.5 py-1.5 rounded-lg text-[11px] border ${feedback.kind === 'success' ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' : feedback.kind === 'error' ? 'bg-ruby/10 text-ruby border-ruby/30' : feedback.kind === 'loading' ? 'bg-white/[0.06] text-ink-ghost border-white/[0.1]' : 'bg-white/[0.04] text-ink-ghost border-white/[0.08]'}`}>
-          {feedback.text || (exporting ? 'Exporting…' : autoApplyEnabled ? 'Auto apply checks champ select every ~4.5s' : 'Ready')}
-        </div>
+        <p className="mt-3 text-xs text-ink-muted">Import saves the rune page and item set. Choose champions, bans, and spells in League.</p>
+        {feedback && (
+          <p role="status" className="mt-2 text-sm text-ink-dim">
+            {feedback}
+          </p>
+        )}
       </section>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
-        <section className="card p-4 space-y-3 h-full min-h-[420px]">
-          <h3 className="text-sm font-bold text-ink-bright">Randomizer Modules</h3>
+      <div className="page-grid items-start">
+        <section className="card min-w-0 p-4 space-y-3">
+          <h2 className="subheading">What to roll</h2>
 
           <label className="flex items-center gap-3 rounded-xl border border-white/[0.07] bg-white/[0.02] px-3 py-2.5 cursor-pointer">
-            <input type="checkbox" checked={randomizeChampion} onChange={(e) => setRandomizeChampion(e.target.checked)} className="w-4 h-4 rounded border-2 border-white/[0.1] bg-white/[0.05] checked:bg-teal-500 checked:border-teal-500 cursor-pointer" />
-            <Swords size={14} className="text-teal-300" />
+            <input type="checkbox" checked={randomizeChampion} onChange={(e) => setRandomizeChampion(e.target.checked)} className="w-4 h-4 accent-accent cursor-pointer" />
+            <Swords size={14} className="text-accent" />
             <span className="text-sm text-ink">Random Champion</span>
           </label>
 
           <label className="flex items-center gap-3 rounded-xl border border-white/[0.07] bg-white/[0.02] px-3 py-2.5 cursor-pointer">
-            <input type="checkbox" checked={randomizeRunes} onChange={(e) => setRandomizeRunes(e.target.checked)} className="w-4 h-4 rounded border-2 border-white/[0.1] bg-white/[0.05] checked:bg-orange-500 checked:border-orange-500 cursor-pointer" />
-            <Flame size={14} className="text-orange-300" />
+            <input type="checkbox" checked={randomizeRunes} onChange={(e) => setRandomizeRunes(e.target.checked)} className="w-4 h-4 accent-accent cursor-pointer" />
+            <Flame size={14} className="text-accent" />
             <span className="text-sm text-ink">Full Rune Page</span>
           </label>
 
           <label className="flex items-center gap-3 rounded-xl border border-white/[0.07] bg-white/[0.02] px-3 py-2.5 cursor-pointer">
-            <input type="checkbox" checked={randomizeSpells} onChange={(e) => setRandomizeSpells(e.target.checked)} className="w-4 h-4 rounded border-2 border-white/[0.1] bg-white/[0.05] checked:bg-yellow-500 checked:border-yellow-500 cursor-pointer" />
+            <input type="checkbox" checked={randomizeSpells} onChange={(e) => setRandomizeSpells(e.target.checked)} className="w-4 h-4 accent-accent cursor-pointer" />
             <span className="text-sm text-ink">Summoner Spells</span>
           </label>
 
           {randomizeSpells && (
             <>
-              <div className="grid grid-cols-2 gap-2">
-                <button onClick={() => setFlashPosition('D')} className={`px-3 py-2 rounded-lg text-xs font-semibold transition-all ${flashPosition === 'D' ? 'bg-yellow-500/20 text-yellow-300 border border-yellow-500/40' : 'bg-white/[0.03] text-ink-ghost border border-white/[0.07] hover:bg-white/[0.06]'}`}>Flash Preference: D</button>
-                <button onClick={() => setFlashPosition('F')} className={`px-3 py-2 rounded-lg text-xs font-semibold transition-all ${flashPosition === 'F' ? 'bg-yellow-500/20 text-yellow-300 border border-yellow-500/40' : 'bg-white/[0.03] text-ink-ghost border border-white/[0.07] hover:bg-white/[0.06]'}`}>Flash Preference: F</button>
+              <div className="grid grid-cols-2 gap-2" role="group" aria-label="Flash preference">
+                <button onClick={() => setFlashPosition('D')} aria-pressed={flashPosition === 'D'} className={`btn-ghost ${flashPosition === 'D' ? 'bg-accent/10 text-accent border-accent/30' : ''}`}>Flash on D</button>
+                <button onClick={() => setFlashPosition('F')} aria-pressed={flashPosition === 'F'} className={`btn-ghost ${flashPosition === 'F' ? 'bg-accent/10 text-accent border-accent/30' : ''}`}>Flash on F</button>
               </div>
               <p className="text-[11px] text-ink-ghost px-1">If Flash is not rolled, key spells (Smite/Teleport/Ignite/Exhaust) are placed opposite to your flash preference.</p>
             </>
           )}
 
           <label className="flex items-center gap-3 rounded-xl border border-white/[0.07] bg-white/[0.02] px-3 py-2.5 cursor-pointer">
-            <input type="checkbox" checked={randomizeBuild} onChange={(e) => setRandomizeBuild(e.target.checked)} className="w-4 h-4 rounded border-2 border-white/[0.1] bg-white/[0.05] checked:bg-blue-500 checked:border-blue-500 cursor-pointer" />
-            <Package size={14} className="text-blue-300" />
+            <input type="checkbox" checked={randomizeBuild} onChange={(e) => setRandomizeBuild(e.target.checked)} className="w-4 h-4 accent-accent cursor-pointer" />
+            <Package size={14} className="text-accent" />
             <span className="text-sm text-ink">Build Path</span>
           </label>
 
           <label className="flex items-center gap-2 cursor-pointer text-xs text-ink-muted px-1 pt-1">
-            <input type="checkbox" checked={excludeMastery10Plus} onChange={(e) => setExcludeMastery10Plus(e.target.checked)} className="w-3.5 h-3.5 rounded border border-white/[0.1] bg-white/[0.05] checked:bg-gold checked:border-gold cursor-pointer" />
+            <input type="checkbox" checked={canFilterMastery && excludeMastery10Plus} disabled={!canFilterMastery} onChange={(e) => setExcludeMastery10Plus(e.target.checked)} className="w-3.5 h-3.5 accent-accent cursor-pointer" />
             Exclude Mastery 10+ champions
           </label>
         </section>
 
-        <section className="card p-4 space-y-3 h-full min-h-[420px]">
-          <h3 className="text-sm font-bold text-ink-bright">Current Roll</h3>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <div className="rounded-xl border border-white/[0.08] bg-white/[0.03] p-3 min-h-[86px]">
+        <section className="card min-w-0 p-4 space-y-3">
+          <h2 className="subheading">Current roll</h2>
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,156px),1fr))] gap-3">
+            <div className="card-inset min-h-[86px] min-w-0">
               <div className="text-[10px] text-ink-ghost mb-1">Champion</div>
               {randomChampion ? (
                 <div className="flex items-center gap-2">
                   <img src={getChampionIconUrl(randomChampion.championId)} alt="" className="w-10 h-10 rounded-lg object-cover border border-white/[0.08]" onError={(e) => { (e.target as HTMLImageElement).style.opacity = '0.35'; }} />
                   <div className="min-w-0">
                     <p className="text-sm font-semibold text-ink-bright truncate">{selectedChampionName}</p>
-                    <p className="text-[10px] text-ink-ghost">Mastery {randomChampion.championLevel ?? 0}</p>
+                    {randomChampion.championLevel !== undefined && <p className="text-[10px] text-ink-ghost">Mastery {randomChampion.championLevel}</p>}
                   </div>
                 </div>
               ) : <p className="text-sm text-ink-dim">Not rolled</p>}
             </div>
 
-            <div className="rounded-xl border border-white/[0.08] bg-white/[0.03] p-3 min-h-[86px]">
+            {banSuggestion && (
+              <div className="card-inset min-h-[86px] min-w-0" role="status">
+                <div className="text-[10px] text-ink-ghost mb-1">Suggested ban</div>
+                <p className="text-sm font-semibold text-ink-bright">{getChampionName(banSuggestion.championId)}</p>
+              </div>
+            )}
+            <div className="card-inset min-h-[86px] min-w-0">
               <div className="text-[10px] text-ink-ghost mb-1">Full Rune Page</div>
               {randomRunePage ? (
                 <>
@@ -1350,7 +869,7 @@ export default function Randomizer() {
               ) : <p className="text-sm text-ink-dim">Not rolled</p>}
             </div>
 
-            <div className="rounded-xl border border-white/[0.08] bg-white/[0.03] p-3 min-h-[86px]">
+            <div className="card-inset min-h-[86px] min-w-0">
               <div className="text-[10px] text-ink-ghost mb-1">Summoner Spells</div>
               {randomSpells ? (
                 <>
@@ -1360,7 +879,7 @@ export default function Randomizer() {
               ) : <p className="text-sm text-ink-dim">Not rolled</p>}
             </div>
 
-            <div className="rounded-xl border border-white/[0.08] bg-white/[0.03] p-3 min-h-[86px] md:col-span-2">
+            <div className="card-inset min-h-[86px] min-w-0 col-span-full">
               <div className="text-[10px] text-ink-ghost mb-2">Spell Max order</div>
               {randomChampion && randomSpellMaxOrder && selectedSpellMaxOrderChampionName ? (
                 <div className="flex items-center justify-center gap-2 sm:gap-3 flex-wrap">
@@ -1383,7 +902,7 @@ export default function Randomizer() {
               ) : <p className="text-sm text-ink-dim">Not rolled</p>}
             </div>
 
-            <div className="rounded-xl border border-white/[0.08] bg-white/[0.03] p-3 min-h-[86px]">
+            <div className="card-inset min-h-[86px] min-w-0">
               <div className="text-[10px] text-ink-ghost mb-1">Build Path</div>
               {randomBuild ? (
                 <>

@@ -1,132 +1,146 @@
-import { useEffect, useState, useMemo } from 'react';
-import { Search, Palette } from 'lucide-react';
-import { getOwnedSkins } from '@/lib/lcu-api';
+import { useMemo, useState } from 'react';
+import { Check, Palette, Search } from 'lucide-react';
+import TrackingSection from '@/components/TrackingSection';
+import { useTracking } from '@/hooks/useTracking';
+import { trackingCount, trackingRecords } from '@/lib/tracking-records';
 
-/* Community Dragon skin tile URL */
-function getSkinTileUrl(skinId: number): string {
-  return `https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/v1/champion-tiles/${Math.floor(skinId / 1000)}/${skinId}.jpg`;
+const PAGE_SIZE = 40;
+const FILTERS = [
+  { value: 'all', label: 'All' },
+  { value: 'owned', label: 'Owned' },
+  { value: 'unowned', label: 'Unowned' },
+] as const;
+type Filter = typeof FILTERS[number]['value'];
+
+function skinImage(path: unknown): string | undefined {
+  if (typeof path !== 'string') return undefined;
+  const asset = path.toLowerCase().match(/^\/lol-game-data\/assets\/(assets\/[a-z\d_./-]+\.(?:jpeg|jpg|png|webp))$/)?.[1];
+  if (!asset || asset.split('/').includes('..')) return undefined;
+  return `https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/${asset}`;
 }
 
-const RARITY_DOT: Record<string, string> = {
-  kMythic: '#FF8C42', kUltimate: '#FF5733', kLegendary: '#E84057',
-  kEpic: '#9D48E0', kRare: '#576BCE', kCommon: '#5B5A56',
-};
+function getSkins(raw: unknown) {
+  return trackingRecords(raw).flatMap((record) => {
+    const id = trackingCount(record.id ?? record.skinId);
+    if (!id || record.isBase === true) return [];
+    const ownership = record.ownership as { owned?: unknown } | undefined;
+    const owned = ownership?.owned ?? record.isOwned;
+    return [{
+      id,
+      name: typeof record.name === 'string' && record.name
+        ? record.name
+        : typeof record.skinName === 'string' && record.skinName ? record.skinName : `Skin #${id}`,
+      owned: typeof owned === 'boolean' ? owned : undefined,
+      image: skinImage(record.tilePath),
+    }];
+  });
+}
 
-export default function Skins() {
-  const [skins, setSkins] = useState<any[]>([]);
-  const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState<'all' | 'owned' | 'unowned'>('all');
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    getOwnedSkins().then((data) => {
-      if (Array.isArray(data) && data.length > 0) {
-        setSkins(data);
-      }
-      setLoading(false);
-    });
-  }, []);
-
-  const filtered = useMemo(() => {
-    return skins.filter((s: any) => {
-      const name = (s.name ?? '').toLowerCase();
-      const matchSearch = !search || name.includes(search.toLowerCase());
-      const isOwned = s.ownership?.owned ?? s.isOwned ?? false;
-      const matchFilter =
-        filter === 'all' ||
-        (filter === 'owned' && isOwned) ||
-        (filter === 'unowned' && !isOwned);
-      return matchSearch && matchFilter;
-    });
-  }, [skins, search, filter]);
-
-  const ownedCount = skins.filter((s: any) => s.ownership?.owned ?? s.isOwned ?? false).length;
+function SkinTile({ skin }: { skin: ReturnType<typeof getSkins>[number] }) {
+  const [imageFailed, setImageFailed] = useState(false);
 
   return (
-    <div className="p-6 space-y-5 animate-slide-up">
-      {/* Filter bar */}
-      <div className="flex gap-3 items-center">
-        <div className="relative flex-1 max-w-xs">
-          <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-ghost" />
-          <input
-            type="text"
-            placeholder="Search skins…"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="input-search text-sm"
+    <li className="card min-w-0 overflow-hidden">
+      <div className="relative grid aspect-square place-items-center overflow-hidden bg-raised">
+        <Palette size={29} aria-hidden="true" className="text-ink-muted" />
+        {skin.image && !imageFailed && (
+          <img
+            src={skin.image}
+            alt=""
+            className="absolute inset-0 h-full w-full object-cover"
+            loading="lazy"
+            decoding="async"
+            onError={() => setImageFailed(true)}
           />
-        </div>
-        <div className="flex gap-1">
-          {(['all', 'owned', 'unowned'] as const).map((f) => (
-            <button
-              key={f}
-              onClick={() => setFilter(f)}
-              className={`px-3 py-1.5 rounded text-xs font-medium transition-all ${
-                filter === f ? 'bg-gold text-void' : 'bg-raised text-ink-muted border border-white/[0.06] hover:text-ink'
-              }`}
-            >
-              {f.charAt(0).toUpperCase() + f.slice(1)}
-            </button>
-          ))}
-        </div>
-        {!loading && (
-          <span className="text-xs text-ink-ghost tabular-nums ml-auto">
-            {ownedCount} / {skins.length} owned
-          </span>
         )}
       </div>
+      <div className="space-y-2 p-3">
+        <h3 className="break-words text-sm font-semibold text-ink-bright">{skin.name}</h3>
+        <span className={skin.owned ? 'badge-green' : 'badge-muted'}>
+          {skin.owned && <Check size={12} aria-hidden="true" />}
+          {skin.owned === undefined ? 'Ownership unknown' : skin.owned ? 'Owned' : 'Unowned'}
+        </span>
+      </div>
+    </li>
+  );
+}
 
-      {/* Skin grid */}
-      {loading ? (
-        <div className="grid grid-cols-5 gap-2.5">
-          {Array(20).fill(0).map((_, i) => (
-            <div key={i} className="skeleton aspect-[3/4] rounded-lg" />
-          ))}
-        </div>
-      ) : skins.length === 0 ? (
-        <div className="flex flex-col items-center py-24 text-ink-ghost">
-          <Palette size={40} className="mb-3 opacity-20" />
-          <p className="text-sm text-ink-dim">No skin data available</p>
-          <p className="text-xs mt-1">Make sure you're connected to the League client</p>
-        </div>
-      ) : (
-        <div className="grid grid-cols-5 gap-2.5">
-          {filtered.map((skin: any) => {
-            const isOwned = skin.ownership?.owned ?? skin.isOwned ?? false;
-            const rarity = skin.rarity ?? skin.rarityGemPath ?? '';
-            const rarityKey = Object.keys(RARITY_DOT).find(k => rarity.includes?.(k)) ?? 'kCommon';
-            const skinId = skin.id ?? skin.skinId ?? 0;
+export default function Skins() {
+  const { snapshot } = useTracking();
+  const [search, setSearch] = useState('');
+  const [filter, setFilter] = useState<Filter>('all');
+  const [limit, setLimit] = useState(PAGE_SIZE);
+  const skins = useMemo(() => getSkins(snapshot?.skins), [snapshot?.skins]);
+  const owned = skins.filter(skin => skin.owned === true).length;
+  const query = search.trim().toLowerCase();
+  const filtered = skins.filter((skin) => {
+    if (!skin.name.toLowerCase().includes(query)) return false;
+    return filter === 'all' || skin.owned === (filter === 'owned');
+  });
 
-            return (
-              <div
-                key={skinId}
-                className={`relative rounded-lg overflow-hidden border transition-all group cursor-pointer ${
-                  isOwned ? 'border-gold/20 hover:border-gold/40' : 'border-white/[0.05] opacity-40 hover:opacity-70'
-                }`}
-              >
-                <img
-                  src={getSkinTileUrl(skinId)}
-                  alt={skin.name ?? ''}
-                  className="w-full aspect-[3/4] object-cover"
-                  loading="lazy"
-                  onError={(e) => { (e.target as HTMLImageElement).style.opacity = '0.2'; }}
-                />
-                {/* Dark gradient overlay */}
-                <div className="absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/80 to-transparent" />
-                {/* Name */}
-                <div className="absolute bottom-0 inset-x-0 p-2">
-                  <p className="text-[10px] font-medium text-white truncate leading-tight">{skin.name ?? `Skin #${skinId}`}</p>
-                </div>
-                {/* Rarity dot */}
-                <div
-                  className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full"
-                  style={{ background: RARITY_DOT[rarityKey], boxShadow: `0 0 4px ${RARITY_DOT[rarityKey]}60` }}
-                />
-              </div>
-            );
-          })}
+  return (
+    <TrackingSection resource="skins">
+      <section className="space-y-4" aria-labelledby="skin-inventory">
+        <div className="card space-y-3 p-4">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="subheading" id="skin-inventory">Skin inventory</h2>
+            <p className="text-sm tabular-nums text-ink-muted">
+              <span className="font-semibold text-ink-bright">{owned.toLocaleString()}</span> owned
+              <span aria-hidden="true"> / </span>
+              <span className="sr-only"> of </span>
+              {skins.length.toLocaleString()} listed
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="relative min-w-0 grow sm:grow-0">
+              <Search size={15} aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-muted" />
+              <span className="sr-only">Search skin inventory</span>
+              <input
+                type="search"
+                placeholder="Search skins…"
+                value={search}
+                onChange={(event) => {
+                  setSearch(event.target.value);
+                  setLimit(PAGE_SIZE);
+                }}
+                className="input-search max-w-full"
+              />
+            </label>
+            <div className="flex flex-wrap gap-1" role="group" aria-label="Filter skin ownership">
+              {FILTERS.map(({ value, label }) => (
+                <button
+                  type="button"
+                  key={value}
+                  onClick={() => {
+                    setFilter(value);
+                    setLimit(PAGE_SIZE);
+                  }}
+                  aria-pressed={filter === value}
+                  className={filter === value ? 'btn-primary' : 'btn-ghost'}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
-      )}
-    </div>
+        {filtered.length === 0 ? (
+          <p className="card page-empty p-8 text-sm text-ink-dim" role="status">
+            {skins.length === 0 ? 'No skins recorded for this account.' : 'No skins match these filters.'}
+          </p>
+        ) : (
+          <>
+            <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,9.5rem),1fr))] gap-3">
+              {filtered.slice(0, limit).map(skin => <SkinTile key={`${skin.id}-${skin.image ?? ''}`} skin={skin} />)}
+            </ul>
+            {filtered.length > limit && (
+              <button type="button" className="btn-ghost" onClick={() => setLimit(count => count + PAGE_SIZE)}>
+                Show more skins
+              </button>
+            )}
+          </>
+        )}
+      </section>
+    </TrackingSection>
   );
 }

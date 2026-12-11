@@ -1,290 +1,157 @@
-import { useEffect, useState } from 'react';
-import { Star, TrendingUp, Trophy } from 'lucide-react';
-import { getEternals, getChampionIconUrl } from '@/lib/lcu-api';
+import { useMemo, useState } from 'react';
+import { Gem, Search, Sparkles, Trophy } from 'lucide-react';
+import TrackingSection from '@/components/TrackingSection';
+import { useTracking } from '@/hooks/useTracking';
+import { useChampionCatalog } from '@/lib/champion-catalog';
+import { getChampionIconUrl } from '@/lib/lcu-api';
+import { trackingCount, trackingRecords } from '@/lib/tracking-records';
 
-// Champion name lookup from Community Dragon
-let championNames: Record<number, string> = {};
-async function loadChampionNames(): Promise<Record<number, string>> {
-  if (Object.keys(championNames).length > 0) return championNames;
-  try {
-    const res = await fetch('https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/v1/champion-summary.json');
-    const data = await res.json();
-    if (Array.isArray(data)) {
-      data.forEach((c: any) => {
-        if (c.id && c.id !== -1) championNames[c.id] = c.name ?? c.alias ?? `#${c.id}`;
-      });
-    }
-  } catch (e) {
-    console.error('Failed to load champion names:', e);
-  }
-  return championNames;
-}
-
-function getChampionName(championId: number): string {
-  return championNames[championId] ?? `Champion #${championId}`;
-}
-
-// Eternal/Statstone definitions from Community Dragon
-interface EternalDef {
+type EternalSet = {
   name: string;
-  description?: string;
-  milestones: number[]; // thresholds for each milestone level
-  series: string;
-  isRetired: boolean;
-}
-let championEternals: Record<number, EternalDef[]> = {};
-async function loadEternalDefinitions(): Promise<void> {
-  if (Object.keys(championEternals).length > 0) return;
-  try {
-    const res = await fetch('https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/v1/statstones.json');
-    const data = await res.json();
-
-    // Structure: { statstoneData: [ { name: "Series 1", statstones: [...] }, ... ] }
-    const statstoneData = data?.statstoneData ?? [];
-
-    statstoneData.forEach((seriesData: any) => {
-      const seriesName = seriesData.name ?? 'Unknown';
-      const statstones = seriesData.statstones ?? [];
-
-      statstones.forEach((stone: any) => {
-        const champId = stone.boundChampion?.itemId;
-        if (!champId || champId === -1) return;
-
-        if (!championEternals[champId]) {
-          championEternals[champId] = [];
-        }
-
-        // Normalize series name
-        let series = 'Starter Series';
-        if (seriesName.includes('1')) series = 'Series 1';
-        else if (seriesName.includes('2')) series = 'Series 2';
-
-        championEternals[champId].push({
-          name: stone.name ?? 'Unknown',
-          description: stone.description ?? stone.descriptionText ?? '',
-          milestones: stone.milestones ?? [],
-          series,
-          isRetired: stone.isRetired ?? false,
-        });
-      });
-    });
-
-    console.log('[Eternals] Loaded definitions for', Object.keys(championEternals).length, 'champions');
-  } catch (e) {
-    console.error('Failed to load eternal definitions:', e);
-  }
-}
-
-const SERIES_COLORS: Record<string, string> = {
-  'Starter Series': '#9D48E0',
-  'Series 1': '#576BCE',
-  'Series 2': '#10D48A',
+  milestones: number | undefined;
+  owned: number | undefined;
+  illuminated: number | undefined;
 };
 
+function sumKnown(values: (number | undefined)[]): number | undefined {
+  return values.length && values.every((value) => value !== undefined)
+    ? values.reduce<number>((sum, value) => sum + (value ?? 0), 0)
+    : undefined;
+}
+
+function getEternalSummaries(raw: unknown) {
+  return trackingRecords(raw).flatMap((record) => {
+    const id = trackingCount(record.championId ?? record.champion_id);
+    if (!id) return [];
+    const sets = trackingRecords(record.sets).map((set, index): EternalSet => ({
+      name: typeof set.name === 'string' && set.name ? set.name : `Set ${index + 1}`,
+      milestones: trackingCount(set.milestonesPassed),
+      owned: trackingCount(set.stonesOwned),
+      illuminated: trackingCount(set.stonesIlluminated),
+    }));
+    const milestones = trackingCount(record.milestonesPassed) ?? sumKnown(sets.map((set) => set.milestones));
+    const owned = trackingCount(record.stonesOwned) ?? sumKnown(sets.map((set) => set.owned));
+    const illuminated = trackingCount(record.stonesIlluminated) ?? sumKnown(sets.map((set) => set.illuminated));
+    return (owned === 0 && !milestones && !illuminated)
+      ? []
+      : [{ id, sets, milestones, illuminated }];
+  }).sort((a, b) => (b.milestones ?? 0) - (a.milestones ?? 0));
+}
+
+function EternalMetrics({ milestones, owned, illuminated }: Omit<EternalSet, 'name'>) {
+  return (
+    <dl className="flex flex-wrap gap-x-4 gap-y-2 text-sm">
+      {[
+        ['Milestones', milestones],
+        ['Owned', owned],
+        ['Illuminated', illuminated],
+      ].map(([label, count]) => (
+        <div key={label} className="flex items-center gap-1.5">
+          <dt className="text-ink-muted">{label}</dt>
+          <dd className="font-semibold tabular-nums text-ink-bright">{count?.toLocaleString() ?? '—'}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 export default function Eternals() {
-  const [eternals, setEternals] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    loadChampionNames();
-    loadEternalDefinitions();
-    
-    getEternals().then((data) => {
-      // Data can be array of champion eternal sets
-      if (Array.isArray(data) && data.length > 0) {
-        // Sort by total milestones passed
-        const sorted = data.sort((a, b) => {
-          const aMilestones = (a.sets ?? []).reduce((sum: number, set: any) => sum + (set.milestonesPassed ?? 0), 0);
-          const bMilestones = (b.sets ?? []).reduce((sum: number, set: any) => sum + (set.milestonesPassed ?? 0), 0);
-          return bMilestones - aMilestones;
-        });
-        setEternals(sorted);
-      }
-      setLoading(false);
-    });
-  }, []);
-
-  // Calculate totals
-  const totalMilestones = eternals.reduce((sum, e) => {
-    return sum + (e.sets ?? []).reduce((s: number, set: any) => s + (set.milestonesPassed ?? 0), 0);
-  }, 0);
-
-  const maxedSets = eternals.reduce((count, e) => {
-    return count + (e.sets ?? []).filter((set: any) => {
-      const maxMilestones = (set.stonesOwned ?? 0) * 5;
-      return maxMilestones > 0 && (set.milestonesPassed ?? 0) >= maxMilestones;
-    }).length;
-  }, 0);
+  const { snapshot } = useTracking();
+  const catalog = useChampionCatalog();
+  const [search, setSearch] = useState('');
+  const [limit, setLimit] = useState(24);
+  const names = useMemo(() => new Map(catalog.map(champion => [champion.id, champion.name])), [catalog]);
+  const eternals = useMemo(() => getEternalSummaries(snapshot?.eternals), [snapshot?.eternals]);
+  const query = search.trim().toLowerCase();
+  const nameFor = (id: number) => names.get(id) ?? `Champion #${id}`;
+  const filtered = eternals.filter(({ id, sets }) =>
+    nameFor(id).toLowerCase().includes(query) || sets.some(set => set.name.toLowerCase().includes(query)),
+  );
 
   return (
-    <div className="p-6 space-y-5 animate-slide-up">
-      {/* Stats row */}
-      <div className="flex gap-3 flex-wrap">
-        {[
-          { label: 'Champions with Eternals', value: String(eternals.length), color: '#9D48E0', icon: Star },
-          { label: 'Total Milestones', value: String(totalMilestones), color: '#576BCE', icon: TrendingUp },
-          { label: 'Maxed Sets', value: String(maxedSets), color: '#F4C874', icon: Trophy },
-        ].map(({ label, value, color, icon: Icon }) => (
-          <div key={label} className="card p-3.5 flex items-center gap-3 flex-1 min-w-[160px]">
-            <div className="w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0"
-              style={{ background: `${color}15`, border: `1px solid ${color}25` }}>
-              <Icon size={15} style={{ color }} />
+    <TrackingSection resource="eternals">
+      {eternals.length > 0 && (
+        <dl className="grid gap-3 sm:grid-cols-3">
+          {[
+            { label: 'Champions with Eternals', value: eternals.length, icon: Gem },
+            { label: 'Milestones reached', value: sumKnown(eternals.map((entry) => entry.milestones)), icon: Trophy },
+            { label: 'Illuminated Eternals', value: sumKnown(eternals.map((entry) => entry.illuminated)), icon: Sparkles },
+          ].map(({ label, value, icon: Icon }) => (
+            <div className="card flex min-w-0 items-center gap-3 p-4" key={label}>
+              <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-white/[0.05] text-accent">
+                <Icon size={17} aria-hidden="true" />
+              </span>
+              <div className="min-w-0">
+                <dt className="text-sm text-ink-muted">{label}</dt>
+                <dd className="mt-1 break-words text-xl font-bold tabular-nums text-ink-bright">{value?.toLocaleString() ?? '—'}</dd>
+              </div>
             </div>
-            <div>
-              <p className="text-lg font-bold tabular-nums leading-none" style={{ color }}>{loading ? '…' : value}</p>
-              <p className="text-[10px] text-ink-muted mt-0.5">{label}</p>
-            </div>
-          </div>
-        ))}
-      </div>
-
-      {/* Eternals list */}
-      {loading ? (
-        <div className="grid grid-cols-2 gap-3">
-          {Array(6).fill(0).map((_, i) => (
-            <div key={i} className="skeleton h-48 rounded-lg" />
           ))}
+        </dl>
+      )}
+
+      <section className="space-y-4" aria-labelledby="eternal-sets">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="subheading" id="eternal-sets">Eternal sets</h2>
+          {eternals.length > 0 && (
+            <label className="relative w-full max-w-xs">
+              <Search size={15} aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-muted" />
+              <span className="sr-only">Search Eternal sets</span>
+              <input
+                type="search"
+                placeholder="Search champion or set…"
+                value={search}
+                onChange={(event) => {
+                  setSearch(event.target.value);
+                  setLimit(24);
+                }}
+                className="input-search"
+              />
+            </label>
+          )}
         </div>
-      ) : eternals.length === 0 ? (
-        <div className="flex flex-col items-center py-24 text-ink-ghost">
-          <Star size={40} className="mb-3 opacity-20" />
-          <p className="text-sm text-ink-dim">No eternals data</p>
-          <p className="text-xs mt-1">Eternals data will appear when you own eternals in the League client</p>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {eternals.map((eternal: any, idx: number) => {
-            const champId = eternal.championId ?? eternal.champion_id;
-            const sets = eternal.sets ?? [];
-            
-            return (
-              <div key={idx} className="card p-4">
-                {/* Champion header */}
-                <div className="flex items-center gap-3 mb-4">
-                  {champId && (
-                    <img src={getChampionIconUrl(champId)} alt=""
-                      className="w-12 h-12 rounded-xl object-cover flex-shrink-0 border-2 border-white/[0.08]"
-                      onError={(e) => { (e.target as HTMLImageElement).style.opacity = '0.3'; }} />
-                  )}
-                  <div className="flex-1 min-w-0">
-                    <h3 className="text-sm font-bold text-ink-bright">{getChampionName(champId)}</h3>
-                    <p className="text-[10px] text-ink-ghost">{sets.length} Eternal Set{sets.length !== 1 ? 's' : ''}</p>
+
+        {filtered.length === 0 ? (
+          <div className="card page-empty p-8 text-sm text-ink-dim">
+            {eternals.length === 0 ? 'No Eternal progress recorded for this account.' : 'No Eternal sets match your search.'}
+          </div>
+        ) : (
+          <ul className="grid items-start gap-4 lg:grid-cols-2 2xl:grid-cols-3">
+            {filtered.slice(0, limit).map(({ id, sets, milestones, illuminated }) => (
+              <li key={id} className="card min-w-0 p-4">
+                <div className="mb-3 flex items-center gap-3">
+                  <img src={getChampionIconUrl(id)} alt="" loading="lazy" decoding="async" className="h-10 w-10 shrink-0 rounded-lg bg-raised object-cover" />
+                  <div className="min-w-0">
+                    <h3 className="break-words font-semibold text-ink-bright">{nameFor(id)}</h3>
+                    <p className="text-sm tabular-nums text-ink-muted">
+                      {milestones === undefined ? 'Milestone count unavailable' : `${milestones.toLocaleString()} milestone${milestones === 1 ? '' : 's'}`}
+                    </p>
                   </div>
                 </div>
-
-                {/* Series breakdown */}
-                <div className="space-y-3">
-                  {sets.map((set: any, setIdx: number) => {
-                    const seriesName = set.name ?? `Set ${setIdx + 1}`;
-                    const seriesColor = SERIES_COLORS[seriesName] ?? '#9D48E0';
-                    const stonesOwned = set.stonesOwned ?? 0;
-                    const milestonesPassed = set.milestonesPassed ?? 0;
-                    const maxMilestones = stonesOwned * 5;
-                    const isMaxed = maxMilestones > 0 && milestonesPassed >= maxMilestones;
-                    const progress = maxMilestones > 0 ? Math.round((milestonesPassed / maxMilestones) * 100) : 0;
-
-                    // Get eternal definitions for this champion and series
-                    const champEternals = championEternals[champId] ?? [];
-                    const seriesEternals = champEternals.filter(e => e.series === seriesName);
-
-                    return (
-                      <div key={setIdx} className="rounded-lg bg-white/[0.02] border border-white/[0.04] p-3">
-                        {/* Series header */}
-                        <div className="flex items-center justify-between mb-3">
-                          <div className="flex items-center gap-2">
-                            <div className="w-2 h-2 rounded-full" style={{ background: seriesColor }} />
-                            <span className="text-xs font-semibold" style={{ color: seriesColor }}>
-                              {seriesName}
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <span className={`text-[10px] px-2 py-0.5 rounded ${
-                              isMaxed ? 'bg-gold/20 text-gold font-bold' : 'bg-white/[0.06] text-ink-ghost'
-                            }`}>
-                              {milestonesPassed} / {maxMilestones}
-                            </span>
-                            {isMaxed && (
-                              <Trophy size={12} className="text-gold" />
-                            )}
-                          </div>
-                        </div>
-
-                        {/* Progress bar */}
-                        <div className="h-2 rounded-full bg-white/[0.06] overflow-hidden mb-3">
-                          <div
-                            className="h-full rounded-full transition-all duration-700"
-                            style={{
-                              width: `${progress}%`,
-                              background: isMaxed ? '#F4C874' : seriesColor,
-                            }}
-                          />
-                        </div>
-
-                        {/* Individual eternals */}
-                        {stonesOwned > 0 && (
-                          <div className="space-y-2">
-                            {Array.from({ length: stonesOwned }).map((_, i) => {
-                              const stoneStart = i * 5;
-                              const milestone = Math.min(Math.max(milestonesPassed - stoneStart, 0), 5);
-                              const eternalDef = seriesEternals[i];
-                              const name = eternalDef?.name ?? `Eternal ${i + 1}`;
-                              const isRetired = eternalDef?.isRetired ?? false;
-                              const milestone5Threshold = eternalDef?.milestones?.[4] ?? 0;
-
-                              return (
-                                <div key={i} className={`group relative ${isRetired ? 'opacity-50' : ''}`}>
-                                  <div className="flex items-center justify-between text-[10px]">
-                                    <div className="flex items-center gap-1.5 flex-1 min-w-0">
-                                      <div className="flex gap-0.5">
-                                        {Array.from({ length: 5 }).map((_, j) => (
-                                          <div
-                                            key={j}
-                                            className="w-1 h-3 rounded-sm"
-                                            style={{
-                                              background: j < milestone
-                                                ? (milestone >= 5 ? '#F4C874' : seriesColor)
-                                                : 'rgba(255,255,255,0.06)'
-                                            }}
-                                          />
-                                        ))}
-                                      </div>
-                                      <span className={`truncate ${milestone >= 5 ? 'text-gold font-medium' : 'text-ink-muted'}`}>
-                                        {name}
-                                      </span>
-                                      {isRetired && (
-                                        <span className="text-[8px] px-1 py-0.5 rounded bg-red-500/20 text-red-400 flex-shrink-0">
-                                          Retired
-                                        </span>
-                                      )}
-                                    </div>
-                                    <span className={`text-[9px] tabular-nums flex-shrink-0 ml-2 ${milestone >= 5 ? 'text-gold' : 'text-ink-ghost'}`}>
-                                      {milestone >= 5 && milestone5Threshold > 0
-                                        ? milestone5Threshold.toLocaleString()
-                                        : `${milestone}/5`
-                                      }
-                                    </span>
-                                  </div>
-                                  
-                                  {/* Eternal description tooltip */}
-                                  {eternalDef?.description && (
-                                    <div className="hidden group-hover:block absolute left-0 top-full mt-1 z-50 p-2 rounded bg-raised border border-white/[0.1] shadow-xl min-w-[200px] max-w-[280px]">
-                                      <p className="text-[9px] text-ink leading-snug">{eternalDef.description}</p>
-                                    </div>
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </div>
+                {sets.length > 0 ? (
+                  <ul className="space-y-2">
+                    {sets.map(({ name, milestones, owned, illuminated }, index) => (
+                      <li key={`${name}-${index}`} className="card-inset space-y-1">
+                        <h4 className="text-sm font-semibold text-ink-bright">{name}</h4>
+                        <EternalMetrics milestones={milestones} owned={owned} illuminated={illuminated} />
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-sm text-ink-muted">
+                    {illuminated === undefined ? 'Set breakdown unavailable.' : `${illuminated.toLocaleString()} illuminated`}
+                  </p>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+        {filtered.length > limit && (
+          <button type="button" className="btn-ghost" onClick={() => setLimit(count => count + 24)}>
+            Show more champions
+          </button>
+        )}
+      </section>
+    </TrackingSection>
   );
 }

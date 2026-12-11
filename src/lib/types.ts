@@ -2,9 +2,11 @@
 
 // ── Summoner ──
 export interface Summoner {
-  accountId: string;
+  accountId: string | number;
   puuid: string;
   summonerId: number;
+  unnamedRegion?: string;
+  region?: string;
   displayName: string;
   gameName?: string;
   tagLine?: string;

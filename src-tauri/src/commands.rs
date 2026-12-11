@@ -1,18 +1,40 @@
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::time::Duration;
 use tauri::State;
 
+use crate::db;
+use crate::lcu::{lcu_get, lcu_put, lcu_raw, LcuSession};
 use crate::state::AppState;
-use crate::lcu::{check_connection, lcu_get, lcu_get_required, lcu_put, lcu_raw};
 
 // ── Connection ───────────────────────────────────────────────────────────────
 
+#[derive(Serialize)]
+pub struct ClientState {
+    connected: bool,
+    summoner: Option<Value>,
+}
+
+#[tauri::command]
+pub async fn get_client_state() -> ClientState {
+    let summoner = get_current_summoner()
+        .await
+        .ok()
+        .filter(|value| value["puuid"].as_str().is_some_and(|id| !id.is_empty()));
+    ClientState {
+        connected: summoner.is_some(),
+        summoner,
+    }
+}
+
 #[tauri::command]
 pub async fn get_connection_status(state: State<'_, AppState>) -> Result<Value, String> {
-    let connected = check_connection();
+    let ClientState {
+        connected,
+        summoner,
+    } = get_client_state().await;
     *state.lcu_connected.lock().unwrap() = connected;
-
-    if connected {
-        let summoner = lcu_get("/lol-summoner/v1/current-summoner").await?;
+    if let Some(summoner) = summoner {
         let name = summoner
             .get("displayName")
             .and_then(|v| v.as_str())
@@ -33,7 +55,7 @@ pub async fn refresh_connection(state: State<'_, AppState>) -> Result<Value, Str
 
 #[tauri::command]
 pub async fn get_current_summoner() -> Result<Value, String> {
-    lcu_get_required("/lol-summoner/v1/current-summoner").await
+    lcu_get("/lol-summoner/v1/current-summoner").await
 }
 
 // ── Challenges ───────────────────────────────────────────────────────────────
@@ -57,7 +79,7 @@ pub async fn get_champion_masteries() -> Result<Value, String> {
 
 #[tauri::command]
 pub async fn get_champion_mastery(champion_id: i64) -> Result<Value, String> {
-    lcu_get_required(&format!(
+    lcu_get(&format!(
         "/lol-champion-mastery/v1/local-player/champion-mastery/by-champion-id/{}",
         champion_id
     ))
@@ -75,33 +97,41 @@ pub async fn get_lobby_members() -> Result<Value, String> {
 
 #[tauri::command]
 pub async fn get_eternals() -> Result<Value, String> {
-    lcu_get("/lol-eternals/v1/stats-summaries/").await
+    lcu_get("/lol-statstones/v2/player-summary-self").await
 }
 
 // ── Skins ────────────────────────────────────────────────────────────────────
 
 #[tauri::command]
 pub async fn get_owned_skins() -> Result<Value, String> {
-    lcu_get("/lol-champions/v1/inventories/local-player/skins-minimal").await
+    let lcu = LcuSession::discover().ok_or("League client not detected")?;
+    let summoner = lcu.get("/lol-summoner/v1/current-summoner").await?;
+    let summoner_id = summoner["summonerId"]
+        .as_u64()
+        .or_else(|| summoner["summonerId"].as_str()?.parse().ok())
+        .ok_or("The League client has no signed-in summoner")?;
+    lcu.get(&format!(
+        "/lol-champions/v1/inventories/{summoner_id}/skins-minimal"
+    ))
+    .await
 }
 
 // ── Match History (DB) ───────────────────────────────────────────────────────
 
 #[tauri::command]
-pub async fn get_match_history(
-    state: State<'_, AppState>,
-    count: i64,
-) -> Result<Value, String> {
+pub async fn get_match_history(state: State<'_, AppState>, count: i64) -> Result<Value, String> {
     let db = state.db.lock().unwrap();
     let mut stmt = db
         .prepare(
             "SELECT id, account_id, match_id, champion_id, mastery_gained, result, timestamp, game_data
-             FROM match_history ORDER BY timestamp DESC LIMIT ?1",
+             FROM match_history
+             WHERE account_id = (SELECT id FROM accounts WHERE is_active = 1 ORDER BY id DESC LIMIT 1)
+             ORDER BY timestamp DESC LIMIT ?1",
         )
         .map_err(|e| e.to_string())?;
 
     let rows: Vec<Value> = stmt
-        .query_map([count], |row| {
+        .query_map([count.clamp(0, 1000)], |row| {
             Ok(serde_json::json!({
                 "id":            row.get::<_, i64>(0)?,
                 "accountId":     row.get::<_, i64>(1)?,
@@ -129,7 +159,9 @@ pub async fn get_champion_match_history(
     let mut stmt = db
         .prepare(
             "SELECT id, account_id, match_id, champion_id, mastery_gained, result, timestamp
-             FROM match_history WHERE champion_id = ?1 ORDER BY timestamp DESC LIMIT 50",
+             FROM match_history WHERE champion_id = ?1
+             AND account_id = (SELECT id FROM accounts WHERE is_active = 1 ORDER BY id DESC LIMIT 1)
+             ORDER BY timestamp DESC LIMIT 50",
         )
         .map_err(|e| e.to_string())?;
 
@@ -159,14 +191,16 @@ pub async fn get_mastery_snapshots(
 ) -> Result<Value, String> {
     let cid = match champion_id {
         Some(c) => c,
-        None    => return Ok(Value::Array(vec![])),
+        None => return Ok(Value::Array(vec![])),
     };
 
     let db = state.db.lock().unwrap();
     let mut stmt = db
         .prepare(
             "SELECT id, account_id, champion_id, mastery_level, mastery_points, snapshot_date
-             FROM mastery_snapshots WHERE champion_id = ?1 ORDER BY snapshot_date DESC LIMIT 100",
+             FROM mastery_snapshots WHERE champion_id = ?1
+             AND account_id = (SELECT id FROM accounts WHERE is_active = 1 ORDER BY id DESC LIMIT 1)
+             ORDER BY snapshot_date DESC LIMIT 100",
         )
         .map_err(|e| e.to_string())?;
 
@@ -188,20 +222,19 @@ pub async fn get_mastery_snapshots(
 }
 
 #[tauri::command]
-pub async fn get_daily_mastery(
-    state: State<'_, AppState>,
-    days: i64,
-) -> Result<Value, String> {
+pub async fn get_daily_mastery(state: State<'_, AppState>, days: i64) -> Result<Value, String> {
     let db = state.db.lock().unwrap();
     let mut stmt = db
         .prepare(
             "SELECT id, account_id, date, total_gained, details
-             FROM daily_mastery ORDER BY date DESC LIMIT ?1",
+             FROM daily_mastery
+             WHERE account_id = (SELECT id FROM accounts WHERE is_active = 1 ORDER BY id DESC LIMIT 1)
+             ORDER BY date DESC LIMIT ?1",
         )
         .map_err(|e| e.to_string())?;
 
     let rows: Vec<Value> = stmt
-        .query_map([days], |row| {
+        .query_map([days.clamp(0, 365)], |row| {
             Ok(serde_json::json!({
                 "id":          row.get::<_, i64>(0)?,
                 "accountId":   row.get::<_, i64>(1)?,
@@ -234,28 +267,44 @@ pub async fn set_status(message: String) -> Result<bool, String> {
 #[tauri::command]
 pub async fn set_ranked_display(queue: String) -> Result<bool, String> {
     let body = serde_json::json!({ "queueType": queue });
-    lcu_put("/lol-ranked/v1/ranked-stats/local-player/preferred-queue", &body).await
+    lcu_put(
+        "/lol-ranked/v1/ranked-stats/local-player/preferred-queue",
+        &body,
+    )
+    .await
 }
 
 // ── Debug ─────────────────────────────────────────────────────────────────────
 
-#[tauri::command]
-pub async fn lcu_request(request: serde_json::Value) -> Result<Value, String> {
-    let method   = request["method"].as_str().unwrap_or("GET").to_string();
-    let endpoint = request["endpoint"].as_str().unwrap_or("/").to_string();
-    let body     = request.get("body").cloned().unwrap_or(Value::Null);
+#[derive(Deserialize)]
+pub struct LcuRequest {
+    method: String,
+    endpoint: String,
+    body: Option<Value>,
+    #[serde(default)]
+    diagnostic: bool,
+}
 
-    match lcu_raw(&method, &endpoint, &body).await {
-        Ok(v) => Ok(serde_json::json!({
-            "status": 200,
+#[tauri::command]
+pub async fn lcu_request(request: LcuRequest) -> Value {
+    match lcu_raw(
+        &request.method,
+        &request.endpoint,
+        request.body.as_ref(),
+        request.diagnostic,
+    )
+    .await
+    {
+        Ok((status, v)) => serde_json::json!({
+            "status": status,
             "body": serde_json::to_string_pretty(&v).unwrap_or_default(),
             "headers": {}
-        })),
-        Err(e) => Ok(serde_json::json!({
-            "status": 500,
-            "body": e,
+        }),
+        Err((status, message)) => serde_json::json!({
+            "status": status,
+            "body": message,
             "headers": {}
-        })),
+        }),
     }
 }
 
@@ -286,32 +335,36 @@ pub async fn get_accounts(state: State<'_, AppState>) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub async fn switch_account(
-    state: State<'_, AppState>,
-    account_id: i64,
-) -> Result<bool, String> {
-    let db = state.db.lock().unwrap();
-    db.execute("UPDATE accounts SET is_active = 0", []).map_err(|e| e.to_string())?;
-    db.execute("UPDATE accounts SET is_active = 1 WHERE id = ?1", [account_id])
-        .map_err(|e| e.to_string())?;
-    Ok(true)
+pub async fn switch_account(state: State<'_, AppState>, account_id: i64) -> Result<bool, String> {
+    let conn = state.db.lock().unwrap();
+    db::switch_account(&conn, account_id).map_err(|e| e.to_string())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountRegistration {
+    puuid: String,
+    summoner_name: String,
+    region: String,
+    #[serde(default)]
+    is_active: bool,
 }
 
 #[tauri::command]
 pub async fn add_account(
     state: State<'_, AppState>,
-    account: serde_json::Value,
+    account: AccountRegistration,
 ) -> Result<bool, String> {
-    let db = state.db.lock().unwrap();
-    db.execute(
-        "INSERT OR REPLACE INTO accounts (puuid, summoner_name, region, is_active)
-         VALUES (?1, ?2, ?3, ?4)",
-        rusqlite::params![
-            account["puuid"].as_str().unwrap_or(""),
-            account["summonerName"].as_str().unwrap_or(""),
-            account["region"].as_str().unwrap_or(""),
-            account["isActive"].as_bool().unwrap_or(false) as i64,
-        ],
+    if account.puuid.trim().is_empty() {
+        return Err("An account identifier is required".into());
+    }
+    let mut conn = state.db.lock().unwrap();
+    db::upsert_account(
+        &mut conn,
+        account.puuid.trim(),
+        &account.summoner_name,
+        &account.region,
+        account.is_active,
     )
     .map_err(|e| e.to_string())?;
     Ok(true)
@@ -321,14 +374,57 @@ pub async fn add_account(
 
 #[tauri::command]
 pub async fn send_discord_webhook(webhook_url: String, content: String) -> Result<bool, String> {
-    let body = serde_json::json!({ "content": content });
-    let res = reqwest::Client::new()
-        .post(&webhook_url)
+    let url = discord_webhook_url(&webhook_url)
+        .ok_or_else(|| "Enter a valid Discord webhook URL".to_string())?;
+    let body = serde_json::json!({ "content": content, "allowed_mentions": { "parse": [] } });
+    let res = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(3))
+        .timeout(Duration::from_secs(8))
+        .build()
+        .map_err(|_| "Could not initialize the Discord connection")?
+        .post(url)
         .json(&body)
         .send()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|_| "Could not reach Discord")?;
     Ok(res.status().is_success())
+}
+
+fn discord_webhook_url(value: &str) -> Option<reqwest::Url> {
+    let url = reqwest::Url::parse(value.trim()).ok()?;
+    if url.scheme() != "https"
+        || !matches!(
+            url.host_str(),
+            Some("discord.com" | "canary.discord.com" | "ptb.discord.com")
+        )
+        || url.port_or_known_default() != Some(443)
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    let segments: Vec<_> = url.path_segments()?.collect();
+    let (id, token) = match segments.as_slice() {
+        ["api", "webhooks", id, token] => (id, token),
+        ["api", version, "webhooks", id, token]
+            if version.strip_prefix('v').is_some_and(|number| {
+                !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit())
+            }) =>
+        {
+            (id, token)
+        }
+        _ => return None,
+    };
+    (!id.is_empty()
+        && id.len() <= 20
+        && id.bytes().all(|c| c.is_ascii_digit())
+        && !token.is_empty()
+        && token
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'))
+    .then_some(url)
 }
 
 // ── Ranked Stats (LP Tracker) ────────────────────────────────────────────────
@@ -350,20 +446,11 @@ pub async fn get_all_champions() -> Result<Value, String> {
     lcu_get("/lol-champions/v1/owned-champions-minimal").await
 }
 
-#[tauri::command]
-pub async fn get_champion_builds(champion_id: i64) -> Result<Value, String> {
-    lcu_get_required(&format!(
-        "/lol-champions/v1/champions/{}/recommended-builds",
-        champion_id
-    ))
-    .await
-}
-
 // ── Summoner Lookup (for Team Builder) ───────────────────────────────────────
 
 #[tauri::command]
 pub async fn get_summoner_by_name(name: String) -> Result<Value, String> {
-    lcu_get_required(&format!(
+    lcu_get(&format!(
         "/lol-summoner/v1/summoners?name={}",
         urlencoding::encode(&name)
     ))
@@ -372,9 +459,30 @@ pub async fn get_summoner_by_name(name: String) -> Result<Value, String> {
 
 #[tauri::command]
 pub async fn get_summoner_challenges(puuid: String) -> Result<Value, String> {
-    lcu_get_required(&format!(
-        "/lol-challenges/v1/summary-player-data/{}",
-        puuid
-    ))
-    .await
+    lcu_get(&format!("/lol-challenges/v1/summary-player-data/{}", puuid)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::discord_webhook_url;
+
+    #[test]
+    fn discord_webhooks_require_https_and_the_exact_api_path() {
+        assert!(
+            discord_webhook_url("https://discord.com/api/webhooks/123/example_token").is_some()
+        );
+        assert!(discord_webhook_url(
+            "https://discord.com/api/v10/webhooks/123/example-token?thread_id=1"
+        )
+        .is_some());
+        for value in [
+            "http://discord.com/api/webhooks/123/example_token",
+            "https://discord.com.example.test/api/webhooks/123/example_token",
+            "https://discord.com:444/api/webhooks/123/example_token",
+            "https://account@discord.com/api/webhooks/123/example_token",
+            "https://discord.com/api/webhooks/123/example_token/messages/123",
+        ] {
+            assert!(discord_webhook_url(value).is_none());
+        }
+    }
 }

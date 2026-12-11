@@ -43,20 +43,20 @@ export default function Profile() {
   const parsedIconId = parseInt(iconId.trim(), 10) || 1;
 
   return (
-    <div className="p-6 space-y-5 animate-slide-up">
+    <div className="space-y-5">
       {/* Header */}
       <div className="flex items-center justify-end">
-        <button onClick={handleSave} disabled={saving} className="btn-gold text-sm">
+        <button onClick={handleSave} disabled={saving} className="btn-primary">
           <Save size={14} />
           {saving ? 'Saving…' : saved ? '✓ Saved!' : 'Save Changes'}
         </button>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <div className="page-grid items-start">
         {/* Profile Icon */}
         <div className="card p-4 space-y-4">
-          <h2 className="text-sm font-semibold text-ink-bright flex items-center gap-2">
-            <Camera size={14} className="text-gold" /> Profile Icon
+          <h2 className="subheading flex items-center gap-2">
+            <Camera size={15} className="text-accent" /> Profile icon
           </h2>
           <div className="flex items-center gap-4">
             <div className="relative flex-shrink-0">
@@ -70,15 +70,19 @@ export default function Profile() {
               />
               <button
                 onClick={() => setEditIcon(!editIcon)}
-                className="absolute -bottom-1 -right-1 bg-gold text-void w-5 h-5 rounded-full flex items-center justify-center"
+                aria-label="Choose a profile icon"
+                aria-expanded={editIcon}
+                className="absolute -bottom-1 -right-1 bg-accent text-void w-6 h-6 rounded-full flex items-center justify-center"
               >
                 <Edit3 size={10} />
               </button>
             </div>
             <div className="flex-1 min-w-0">
-              <p className="text-xs text-ink-muted mb-1.5">Icon ID</p>
+              <label htmlFor="profile-icon-id" className="block text-xs text-ink-muted mb-1.5">Icon ID</label>
               <input
+                id="profile-icon-id"
                 type="text"
+                inputMode="numeric"
                 value={iconId}
                 onChange={(e) => setIconId(e.target.value.replace(/\s/g, ''))}
                 className="input w-24 text-sm"
@@ -88,19 +92,20 @@ export default function Profile() {
           </div>
 
           {editIcon && (
-            <div className="grid grid-cols-8 gap-1.5 max-h-36 overflow-y-auto pt-3 border-t border-white/[0.05] animate-fade-in">
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(2rem,1fr))] gap-1.5 max-h-40 overflow-y-auto px-0.5 pt-3 border-t border-line">
               {Array.from({ length: 32 }, (_, i) => i + 1).map((id) => (
                 <button
                   key={id}
                   onClick={() => { setIconId(String(id)); setEditIcon(false); }}
+                  aria-pressed={parsedIconId === id}
                   className={`rounded-lg border-2 transition-colors overflow-hidden ${
-                    parsedIconId === id ? 'border-gold' : 'border-white/[0.06] hover:border-gold/40'
+                    parsedIconId === id ? 'border-accent' : 'border-line hover:border-accent/40'
                   }`}
                 >
                   <img
                     src={getProfileIconUrl(id)}
                     alt={`Icon ${id}`}
-                    className="w-8 h-8 object-cover"
+                    className="w-full aspect-square object-cover"
                     onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
                   />
                 </button>
@@ -111,10 +116,11 @@ export default function Profile() {
 
         {/* Status */}
         <div className="card p-4 space-y-3">
-          <h2 className="text-sm font-semibold text-ink-bright flex items-center gap-2">
-            <Edit3 size={14} className="text-gold" /> Custom Status
+          <h2 className="subheading flex items-center gap-2">
+            <Edit3 size={15} className="text-accent" /> Custom status
           </h2>
           <textarea
+            aria-label="Custom status"
             value={status}
             onChange={(e) => setStatusText(e.target.value)}
             placeholder="Set a custom status message…"
@@ -122,15 +128,15 @@ export default function Profile() {
             rows={3}
             maxLength={200}
           />
-          <p className="text-[10px] text-ink-ghost text-right tabular-nums">{status.trim().length}/200</p>
+          <p className="text-xs text-ink-muted text-right tabular-nums">{status.trim().length}/200</p>
           <div className="space-y-1.5">
-            <p className="text-[10px] text-ink-ghost">Quick presets:</p>
+            <p className="text-xs text-ink-muted">Presets</p>
             <div className="flex flex-wrap gap-1.5">
               {STATUS_PRESETS.map((preset) => (
                 <button
                   key={preset}
                   onClick={() => setStatusText(preset)}
-                  className="text-[11px] px-2 py-1 rounded bg-raised border border-white/[0.06] text-ink-dim hover:border-gold/30 hover:text-ink transition-colors"
+                  className="text-xs px-2 py-1.5 rounded bg-dark border border-line text-ink-dim hover:bg-raised hover:text-ink transition-colors"
                 >
                   {preset}
                 </button>
@@ -141,20 +147,15 @@ export default function Profile() {
 
         {/* Displayed Rank */}
         <div className="card p-4 space-y-3">
-          <h2 className="text-sm font-semibold text-ink-bright flex items-center gap-2">
+          <h2 className="subheading flex items-center gap-2">
             <Trophy size={14} className="text-gold" /> Displayed Rank
           </h2>
           <p className="text-xs text-ink-ghost">Choose which ranked queue to display</p>
           <div className="space-y-2">
             {QUEUES.map((queue) => (
-              <label key={queue} className="flex items-center gap-3 cursor-pointer group">
-                <div className={`w-4 h-4 rounded-full border-2 flex items-center justify-center transition-colors ${
-                  displayedQueue === queue ? 'border-gold bg-gold' : 'border-muted group-hover:border-gold/40'
-                }`}>
-                  {displayedQueue === queue && <div className="w-2 h-2 rounded-full bg-void" />}
-                </div>
-                <input type="radio" value={queue} checked={displayedQueue === queue}
-                  onChange={() => setDisplayedQueue(queue)} className="sr-only" />
+              <label key={queue} className="flex min-h-8 items-center gap-3 cursor-pointer">
+                <input type="radio" name="displayed-rank" value={queue} checked={displayedQueue === queue}
+                  onChange={() => setDisplayedQueue(queue)} className="w-4 h-4 accent-accent" />
                 <span className="text-sm text-ink">{QUEUE_LABELS[queue]}</span>
               </label>
             ))}

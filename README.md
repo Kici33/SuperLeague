@@ -1,241 +1,65 @@
 # SuperLeague
 
-![Super League](https://img.shields.io/badge/Super%20League-v1.0.0-blue?style=flat-square&logo=data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjQiIGhlaWdodD0iMjQiIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48cGF0aCBkPSJNMTIgMkw0IDcuNVY0LjVDNCAzLjQgNC45IDIuNSA2IDIuNUgxOEM5LjEgMi41IDEyIDVsIDAgMGwwIDB6Ii8+PC9zdmc+)
-![Status](https://img.shields.io/badge/Status-WIP-yellow?style=flat-square)
-![License](https://img.shields.io/badge/License-GPL%203.0-green?style=flat-square)
+SuperLeague is a desktop companion for League of Legends. It tracks match history, rank, champion mastery, challenges, Eternals, and skins for each League account you use. Open **Accounts** to switch between saved profiles or follow the account signed in to League.
 
-> **⚠️ WARNING**: This application is in early **Work In Progress (WIP)** phase. Features may break, change, or be removed without notice. Use at your own risk.
+## What you can track
 
-A modern League of Legends companion application built with Tauri, React, and TypeScript. SuperLeague provides an intuitive desktop interface to interact with the League of Legends client, offering real-time summoner information, ranked statistics, and useful League of Legends tools.
+- **Overview** shows your ranked queues, recent results, pinned champions, daily mastery observations, and nearby challenge milestones.
+- **Match Activity** filters the last 100 saved matches by champion, result, and queue. Stats appear when League supplies them for your participant.
+- **Challenges → Champion tokens** opens progress by token. For example, choose **Same Penta, Different Champ** to see your credited champions and search the remaining roster. Some tokens expose only an aggregate, and full-roster tokens can use the current champion catalog when League omits the eligible IDs.
+- **Mastery, Eternals, Skins, and Champions** show the selected account's progression with the timestamp of the last successful sync.
+- **Live Lobby, Builds, Randomizer, Region Builder, and Profile** provide tools for preparing and playing. Randomizer can import a loadout on request. You confirm your picks and bans in League.
 
-## Overview
+## Local tracking
 
-SuperLeague is a desktop application that connects directly to your League of Legends client via the LCU (League Client Update) API. It provides a clean, modern interface for viewing your account information, ranked statistics, and accessing various League of Legends utilities.
+While SuperLeague is running and League is signed in, SuperLeague syncs about every two minutes. Choose **Sync now** for a fresh read. The app associates each batch with the signed-in account and keeps the previous successful snapshot for any unavailable section. It retains up to 100 matches and 90 UTC days of observed mastery totals per account. League currently exposes its latest 20 games per sync, so matches outside that window can be missed between syncs. Open a saved account while League is closed to keep browsing its last snapshot. Artwork and reference data can still require internet access.
 
-### Key Features
+The Windows app keeps using `%APPDATA%\SuperLeague\superleague.db`. New macOS installations store their database in the app's Application Support directory. SuperLeague keeps the existing app identifier and migrates the database by adding tables. League account passwords and the local client connection token are never written to the tracking database.
 
-- **Dashboard**: Overview of your current ranked status with visual rank display
-- **Real-time Summoner Data**: Connected to the League of Legends client for live account information
-- **Ranked Statistics**: View your Solo Queue and Flex Ranked ratings, divisions, and LP
-- **Player Information**: Display summoner name, level, and profile information
-- **Progress Tracking**: Monitor your ranking progression
-- **Community Features**: Integrate with other players and tools
-- **League Tools**: Utility tools for League of Legends players
+The League Client API runs locally. Riot documents it as unsupported for third-party products, so available fields and endpoints can change. If you distribute a Riot API or LCU-based product, follow the current League Developer API Policy and register its usage with Riot. [Riot's League developer documentation](https://developer.riotgames.com/docs/lol#league-client-api)
 
-## Tech Stack
+## Run locally
 
-- **Frontend**: React 19 with TypeScript
-- **UI Framework**: Tauri 2 (Rust-based desktop framework)
-- **Styling**: Tailwind CSS with PostCSS
-- **UI Components**: Radix UI (accessible component library)
-- **Data Visualization**: Recharts
-- **Routing**: React Router DOM
-- **Build Tool**: Vite
-- **Backend**: Rust (Tauri)
+Use Node.js 22.12+ (CI uses 24), a stable Rust toolchain, and the Tauri prerequisites for Windows or macOS. [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
 
-## Project Structure
-
-```
-.
-├── src/                   # Frontend TypeScript/React code
-│   ├── App.tsx            # Main application component
-│   ├── pages/             # Page components
-│   ├── hooks/             # Custom React hooks
-│   ├── lib/               # Utility functions and helpers
-│   └── assets/            # Frontend assets
-├── src-tauri/             # Tauri backend (Rust)
-│   ├── src/               # Rust source code
-│   ├── capabilities/      # Tauri security capabilities
-│   ├── icons/             # Application icons
-│   └── tauri.conf.json    # Tauri configuration
-├── public/                # Static public assets
-├── dist/                  # Built application (generated)
-├── tailwind.config.js     # Tailwind CSS configuration
-├── vite.config.ts         # Vite configuration
-└── tsconfig.json          # TypeScript configuration
-```
-
-## Getting Started
-
-### Prerequisites
-
-- **Node.js** 16+ and npm/yarn
-- **Rust** 1.70+ (for Tauri development)
-- **League of Legends Client** (for LCU API connectivity)
-
-### Installation
-
-1. Clone the repository:
-   ```bash
-   git clone <repository-url>
-   cd superleague
-   ```
-
-2. Install dependencies:
-   ```bash
-   npm install
-   ```
-
-3. Set up Rust environment (if developing Tauri backend):
-   ```bash
-   rustup update
-   ```
-
-## Development
-
-### Running in Development Mode
-
-```bash
-npm run dev
-```
-
-This starts the Vite dev server with hot module replacement and the Tauri development window.
-
-### Building for Development Testing
-
-```bash
-npm run build
-```
-
-Compiles TypeScript and builds the Vite bundle for Tauri.
-
-### Running the Desktop App
-
-To run the packaged desktop application (after building):
-
-```bash
+```sh
+npm ci
 npm run tauri -- dev
 ```
 
-Or use the build preview:
+`npm run dev` opens the web frontend for layout work. Live tracking and updates require the desktop app. On Windows, `pwsh -File test_lcu.ps1` checks the local client endpoints without printing response data or credentials.
 
-```bash
-npm run preview
+Set `SUPERLEAGUE_DEV_DATA_DIR` in a development launch to use a separate SQLite directory for testing.
+
+The challenge lookup service in Live Lobby defaults to `https://superleague.kcorporation.org`. If you change `VITE_SUPERLEAGUE_API_URL` for a packaged build, add that HTTPS origin to `app.security.csp` in `src-tauri/tauri.conf.json`.
+
+## Checks and releases
+
+```sh
+npm ci
+npm run build
+npm test
+npm audit --audit-level=high
+cargo test --locked --manifest-path src-tauri/Cargo.toml
+cargo audit --file src-tauri/Cargo.lock
 ```
 
-## Project Scripts
+GitHub Actions runs the checks on pull requests, branch pushes, and a weekly schedule. Dependabot tracks npm, Cargo, and workflow updates.
 
-- `npm run dev` - Start development server with Vite
-- `npm run build` - Compile TypeScript and build with Vite
-- `npm run preview` - Preview the built application
-- `npm run tauri` - Run Tauri CLI commands
+1. Update the version in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, and `package.json`, then refresh both lockfiles. Merge through the protected `release` branch, or use `beta` for a prerelease.
+2. Push a tag that matches the app version. Use `v2.0.0` for stable releases and `v2.1.0-beta.1` for beta releases.
+3. Actions builds signed Windows x64 MSI/NSIS bundles and macOS bundles for Apple Silicon and Intel. It verifies the complete updater manifest, each signature, and the signed version in a draft before publishing.
 
-## LCU Integration
+The workflow uses the GitHub secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Keep the existing key pair so installed copies can verify updates. These updater signatures are separate from operating system code signing. The current macOS workflow uses ad-hoc signing. [Tauri updater documentation](https://v2.tauri.app/plugin/updater/) [Tauri distribution workflow](https://v2.tauri.app/distribute/pipelines/github/)
 
-SuperLeague connects to the League of Legends client via the LCU API. The app automatically detects and connects to a running League client, providing real-time data about your summoner, ranked status, and more.
+Installed builds check for updates after launch and every six hours. **Settings → App updates** shows the installed version, lets you check manually, and installs an available signed update when you choose **Update and restart**. The beta channel includes eligible newer stable and beta releases.
 
-**Note**: The League of Legends client must be running for the app to connect and retrieve data.
-
-## Configuration
-
-### Tauri Configuration
-
-The application is configured via `src-tauri/tauri.conf.json`:
-
-- **Product Name**: super-league
-- **Version**: 1.0.0
-- **Identifier**: com.superleague.app
-- **Window Size**: 1060x960 pixels
-
-### Development Settings
-
-- **Dev URL**: http://127.0.0.1:1420
-- **Dev Port**: 1420 (Vite)
-- **HMR Port**: 1421 (Hot Module Replacement)
-
-## IDE Setup
-
-### Recommended IDE Setup
-
-- [VS Code](https://code.visualstudio.com/)
-- [Tauri Extension](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode)
-- [Rust Analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer)
-- [Tailwind CSS IntelliSense](https://marketplace.visualstudio.com/items?itemName=bradlc.vscode-tailwindcss)
-
-## Styling
-
-The project uses Tailwind CSS for styling with the following utilities:
-
-- **Tailwind CSS**: Utility-first CSS framework
-- **PostCSS**: CSS processing
-- **Autoprefixer**: Automatic vendor prefixes
-- **Tailwind Merge**: Smart class name merging
-
-## Component Library
-
-SuperLeague uses Radix UI components for accessible, unstyled UI primitives:
-
-- Dialog, Dropdown Menu, Hover Card
-- Select, Tabs, Tooltip
-- Progress Bar, Scroll Area
-- Separator, Label, Slot
-
-## Development Workflow
-
-1. **Frontend Development**: Make changes in `src/` - Vite will hot-reload
-2. **Tauri Backend**: Modify Rust code in `src-tauri/src/` and restart dev server
-3. **Build**: Run `npm run build` before creating releases
-4. **Testing**: Test the built application with `npm run preview`
-
-## Resources
-
-- [Tauri Documentation](https://tauri.app/v1/guides/)
-- [React Documentation](https://react.dev/)
-- [TypeScript Documentation](https://www.typescriptlang.org/)
-- [Vite Documentation](https://vitejs.dev/)
-- [Tailwind CSS Documentation](https://tailwindcss.com/)
-- [Radix UI Documentation](https://www.radix-ui.com/)
-- [League of Legends LCU API](https://developer.riotgames.com/)
-
-## License
-
-This project is licensed under the **GNU General Public License v3.0** - see the [LICENSE](LICENSE) file for details.
-
-This GPL license ensures compliance with Riot's requirements for third-party League of Legends applications and guarantees that modifications and improvements remain open-source.
-
-## Contributing
-
-We welcome contributions from the community! Here's how to contribute:
-
-### Getting Started
-
-1. Fork the repository
-2. Clone your fork: `git clone https://github.com/YOUR-USERNAME/superleague.git`
-3. Create a new branch for your feature: `git checkout -b feature/my-feature`
-4. Make your changes and commit with clear messages
-5. Push to your branch: `git push origin feature/my-feature`
-6. Open a Pull Request with a clear description of your changes
-
-### Pull Request Guidelines
-
-- **Describe what you're fixing or adding** - Provide context for your changes
-- **Link related issues** - Reference any issues your PR addresses
-- **Test your changes** - Ensure the app still builds and runs correctly
-- **Follow the existing code style** - Keep consistency with the current codebase
-- **Keep PRs focused** - One feature or fix per PR is preferred
-- **Add comments if needed** - Only comment code that needs clarification
-
-### Reporting Issues
-
-If you find a bug or have a feature request, please open an issue with:
-
-- A clear title describing the problem
-- Steps to reproduce (for bugs)
-- Expected vs. actual behavior
-- Your system information (OS, Node/Rust versions)
-
-## Roadmap & TODO
-
-Since version 1.0.0 was released with limited polish time, the following features are planned for future versions:
-
-- [ ] Caching of user data
-- [ ] Support for multiple accounts that persist during app sessions
-- [ ] Active Game Minimal Data display
-- [ ] Additional Fun Tools
-- [ ] Complete UI/UX redesign once core functionality is stable
-
-**UI/UX Designers Wanted!** If you're interested in helping design a beautiful new interface for SuperLeague, feel free to reach out on our [Discord server](https://discord.gg/bF5B6RXAhQ)!
+The Overview illustration, [`public/dashboard-gateway.webp`](public/dashboard-gateway.webp), was made with the built-in ImageGen tool from an original prompt for a mint-lit stone gateway in a dark mountain landscape, with open space for text on the left.
 
 ## Support
 
-For issues, questions, or suggestions, please open an issue on the repository or join our [Discord community](https://discord.gg/bF5B6RXAhQ).
+Report bugs with your operating system, SuperLeague version, steps to reproduce, and the expected and actual behavior. [GitHub issues](https://github.com/Kici33/SuperLeague/issues)
+
+## License
+
+SuperLeague is licensed under the GNU General Public License v3.0. [GNU GPL v3](https://www.gnu.org/licenses/gpl-3.0.html)

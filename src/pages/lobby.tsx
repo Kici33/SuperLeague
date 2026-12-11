@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Users } from 'lucide-react';
-import { getLobbyMembers, getProfileIconUrl, lcuRequest } from '@/lib/lcu-api';
+import { getCurrentSummoner, getLobbyMembers, getProfileIconUrl, getRecentMatches, lcuRequest } from '@/lib/lcu-api';
 import {
     getKnownChallengeDescription,
     getKnownChallengeName,
@@ -17,8 +17,6 @@ const TIER_C: Record<string, string> = {
 };
 
 const TIER_ORDER = ['NONE', 'IRON', 'BRONZE', 'SILVER', 'GOLD', 'PLATINUM', 'EMERALD', 'DIAMOND', 'MASTER', 'GRANDMASTER', 'CHALLENGER'];
-const DEFAULT_PLATFORM = 'EUW1';
-
 const REGION_TO_PLATFORM: Record<string, string> = {
     BR: 'BR1',
     EUN: 'EUN1',
@@ -59,6 +57,7 @@ interface LobbyPlayer {
     profileIconId?: number;
     isLeader?: boolean;
     summonerLevel?: number;
+    hasRankData?: boolean;
     soloRank?: RankData;
     flexRank?: RankData;
     globetrotterChallenges?: ChallengeToken[];
@@ -117,32 +116,12 @@ function buildOrderedTokens(
     });
 }
 
-function mapRegionToPlatform(region?: string): string | null {
-    if (!region) return null;
+function mapRegionToPlatform(region: unknown): string | null {
+    if (typeof region !== 'string') return null;
     const normalized = region.toUpperCase().replace(/[^A-Z0-9]/g, '');
     if (!normalized) return null;
-    if (/^[A-Z]{2,4}1$/.test(normalized)) return normalized;
+    if (/^[A-Z]{2,4}[12]$/.test(normalized)) return normalized;
     return REGION_TO_PLATFORM[normalized] ?? null;
-}
-
-function extractPlatformFromAuth(payload: any): string | null {
-    const candidates = [
-        payload?.currentPlatformId,
-        payload?.platformId,
-        payload?.lol?.platformId,
-        payload?.lol?.rsoPlatformId,
-        payload?.lol?.rso_platform_id,
-    ];
-
-    for (const raw of candidates) {
-        if (!raw) continue;
-        const platform = String(raw).toUpperCase();
-        if (/^[A-Z]{2,4}1$/.test(platform) || platform === 'KR' || platform === 'RU') {
-            return platform;
-        }
-    }
-
-    return null;
 }
 
 function RankLine({ rank, queue }: { rank: RankData | undefined; queue: string }) {
@@ -313,7 +292,9 @@ function PlayerRow({ player }: { player: LobbyPlayer }) {
                         <RankLine rank={player.flexRank} queue="FQ" />
                     </div>
                 ) : (
-                    <div className="text-[10px] text-ink-ghost mt-0.5">Unranked</div>
+                    <div className="text-[10px] text-ink-ghost mt-0.5">
+                        {player.hasRankData ? 'Unranked' : 'Rank unavailable'}
+                    </div>
                 )}
             </div>
 
@@ -333,56 +314,42 @@ function PlayerRow({ player }: { player: LobbyPlayer }) {
 export default function Lobby() {
     const [members, setMembers] = useState<LobbyPlayer[]>([]);
     const [loading, setLoading] = useState(true);
+    const [externalLookups, setExternalLookups] = useState(false);
 
     useEffect(() => {
+        let cancelled = false;
+        setLoading(true);
         getLobbyMembers().then(async (data) => {
-            console.log('[Lobby] Raw members:', data);
-
+            if (cancelled) return;
             if (!Array.isArray(data) || data.length === 0) {
+                setMembers([]);
                 setLoading(false);
                 return;
             }
 
             // Identify local player once so we can keep local challenge fetch on LCU.
-            let currentPuuid: string | null = null;
-            let currentPlatform = DEFAULT_PLATFORM;
-            try {
-                const meRes = await lcuRequest({ method: 'GET', endpoint: '/lol-summoner/v1/current-summoner' });
-                if (meRes.status === 200 && meRes.body) {
-                    const me = JSON.parse(meRes.body);
-                    currentPuuid = me.puuid;
-                    const summonerPlatform = mapRegionToPlatform(me?.unnamedRegion ?? me?.region);
-                    if (summonerPlatform) currentPlatform = summonerPlatform;
-                }
-            } catch {
-                /* ignore */
-            }
+            const me = await getCurrentSummoner();
+            const currentPuuid = me?.puuid;
+            let currentPlatform: string | null = null;
 
-            try {
-                const authRes = await lcuRequest({ method: 'GET', endpoint: '/lol-rso-auth/v1/authorization' });
-                if (authRes.status === 200 && authRes.body) {
-                    const auth = JSON.parse(authRes.body);
-                    const authPlatform = extractPlatformFromAuth(auth);
-                    if (authPlatform) currentPlatform = authPlatform;
+            if (externalLookups) {
+                currentPlatform = mapRegionToPlatform(me?.unnamedRegion) ?? mapRegionToPlatform(me?.region);
+                if (!currentPlatform) {
+                    const history = await getRecentMatches();
+                    currentPlatform = mapRegionToPlatform(history?.platformId);
                 }
-            } catch {
-                /* ignore */
-            }
-
-            if (currentPlatform === DEFAULT_PLATFORM) {
-                try {
-                    const regionRes = await lcuRequest({ method: 'POST', endpoint: '/riotclient/get_region_locale', body: '{}' });
-                    if (regionRes.status === 200 && regionRes.body) {
-                        const regionData = JSON.parse(regionRes.body);
-                        const regionPlatform = mapRegionToPlatform(regionData?.region);
-                        if (regionPlatform) currentPlatform = regionPlatform;
+                if (!currentPlatform) {
+                    try {
+                        const regionRes = await lcuRequest({ method: 'POST', endpoint: '/riotclient/get_region_locale', body: {} });
+                        if (regionRes.status >= 200 && regionRes.status < 300 && regionRes.body) {
+                            const regionData = JSON.parse(regionRes.body);
+                            currentPlatform = mapRegionToPlatform(regionData?.region) ?? mapRegionToPlatform(regionData?.webRegion);
+                        }
+                    } catch {
+                        // Challenge lookups for other players require a known region.
                     }
-                } catch {
-                    /* ignore */
                 }
             }
-
-            console.log('[Lobby] Resolved platform for SuperLeague:', currentPlatform);
 
             // Pull local challenge thresholds once and reuse them for all players.
             let sharedThresholds: ChallengeThresholdMap = {};
@@ -417,13 +384,27 @@ export default function Lobby() {
 
             const enriched: LobbyPlayer[] = [];
             for (const m of data.slice(0, 5)) {
-                console.log('[Lobby] Processing member:', m);
+                if (cancelled) return;
+                const isCurrentPlayer = Boolean(currentPuuid && m.puuid === currentPuuid)
+                    || Boolean(me?.summonerId && m.summonerId === me.summonerId);
+                const visibleName = [m.gameName, m.summonerName, m.displayName]
+                    .find((name) => typeof name === 'string' && name.trim());
+                const anonymous = !isCurrentPlayer && (
+                    !visibleName
+                    || m.isAnonymous === true
+                    || m.isNameHidden === true
+                    || m.privacy === 'PRIVATE'
+                    || /^(?:(?:ally|enemy|player|teammate|summoner)\s+\d+|anonymous|unknown)$/i.test(visibleName.trim())
+                );
+                if (anonymous) {
+                    enriched.push({ summonerName: 'Anonymous player' });
+                    continue;
+                }
 
-                // Extract all possible name/icon fields from lobby member
                 const player: LobbyPlayer = {
                     summonerId: m.summonerId,
                     puuid: m.puuid,
-                    summonerName: m.summonerName ?? m.summonerInternalName ?? m.displayName,
+                    summonerName: visibleName || me?.gameName || me?.displayName,
                     gameName: m.gameName,
                     tagLine: m.gameTag ?? m.tagLine,
                     profileIconId: m.summonerIconId ?? m.profileIconId ?? m.iconId,
@@ -438,17 +419,19 @@ export default function Lobby() {
                             method: 'GET',
                             endpoint: `/lol-summoner/v2/summoners/puuid/${m.puuid}`,
                         });
-                        console.log('[Lobby] Summoner data:', sumRes.body?.slice(0, 200));
                         if (sumRes.status === 200 && sumRes.body) {
                             const sum = JSON.parse(sumRes.body);
+                            if (!isCurrentPlayer && sum?.privacy === 'PRIVATE') {
+                                enriched.push({ summonerName: 'Anonymous player' });
+                                continue;
+                            }
                             player.gameName = sum.gameName ?? sum.displayName ?? player.gameName;
                             player.tagLine = sum.tagLine ?? sum.gameTag ?? player.tagLine;
-                            player.puuid = sum.puuid ?? player.puuid;
                             player.summonerName = sum.internalName ?? sum.displayName ?? player.summonerName;
                             player.summonerLevel = sum.summonerLevel ?? player.summonerLevel;
                             player.profileIconId = sum.profileIconId ?? player.profileIconId;
                         }
-                    } catch (e) { console.log('[Lobby] Summoner fetch error:', e); }
+                    } catch { /* Continue with the member data from the lobby. */ }
                 }
 
                 // Fetch ranked stats
@@ -460,8 +443,9 @@ export default function Lobby() {
                         });
                         if (res.status === 200 && res.body) {
                             const ranked = JSON.parse(res.body);
-                            const queues = ranked?.queues ?? [];
+                            const queues = ranked?.queues;
                             if (Array.isArray(queues)) {
+                                player.hasRankData = true;
                                 const sq = queues.find((q: any) => q.queueType === 'RANKED_SOLO_5x5');
                                 const fq = queues.find((q: any) => q.queueType === 'RANKED_FLEX_SR');
                                 if (sq?.tier && sq.tier !== 'NONE') {
@@ -475,24 +459,16 @@ export default function Lobby() {
                     } catch { /* ignore */ }
                 }
 
-                // Keep local player on LCU to avoid external rate-limit pressure.
-                const isCurrentPlayer = Boolean(m.puuid && currentPuuid && m.puuid === currentPuuid);
-
                 if (isCurrentPlayer) {
                     try {
                         const challenges = localChallengesSnapshot ?? [];
 
                         player.harmonyChallenges = buildOrderedTokens(challenges, HARMONY_REGION_CHALLENGE_IDS, sharedThresholds, sharedDescriptions);
                         player.globetrotterChallenges = buildOrderedTokens(challenges, GLOBETROTTER_CHALLENGE_IDS, sharedThresholds, sharedDescriptions);
-                        console.log('[Lobby] Local LCU challenges found:', {
-                            player: player.gameName,
-                            harmony: player.harmonyChallenges.length,
-                            globetrotter: player.globetrotterChallenges.length,
-                        });
-                    } catch (e) {
-                        console.log('[Lobby] Local LCU challenge fetch error:', e);
+                    } catch {
+                        // Keep the lobby available when local challenge data is unavailable.
                     }
-                } else if (m.puuid || (player.gameName && player.tagLine)) {
+                } else if (externalLookups && !cancelled && currentPlatform && (player.puuid || (player.gameName && player.tagLine))) {
                     try {
                         const puuid = player.puuid;
                         const canUsePuuid = isValidRiotPuuid(puuid);
@@ -508,29 +484,26 @@ export default function Lobby() {
 
                         player.harmonyChallenges = buildOrderedTokens(challenges, HARMONY_REGION_CHALLENGE_IDS, sharedThresholds, sharedDescriptions);
                         player.globetrotterChallenges = buildOrderedTokens(challenges, GLOBETROTTER_CHALLENGE_IDS, sharedThresholds, sharedDescriptions);
-                        console.log('[Lobby] SuperLeague challenges found:', {
-                            player: player.gameName,
-                            platform: currentPlatform,
-                            source: canUsePuuid ? 'puuid' : (canUseRiotId ? 'riot-id' : 'none'),
-                            total: challenges.length,
-                            harmony: player.harmonyChallenges.length,
-                            globetrotter: player.globetrotterChallenges.length,
-                        });
-                    } catch (e) {
-                        console.log('[Lobby] SuperLeague challenge fetch error:', e);
+                    } catch {
+                        // Keep the lobby available when remote challenge data is unavailable.
                     }
-                } else {
-                    console.log('[Lobby] No puuid for player, cannot fetch challenges:', player.gameName);
                 }
 
                 enriched.push(player);
             }
 
-            console.log('[Lobby] Enriched members:', enriched);
-            setMembers(enriched);
-            setLoading(false);
+            if (!cancelled) {
+                setMembers(enriched);
+                setLoading(false);
+            }
+        }).catch(() => {
+            if (!cancelled) {
+                setMembers([]);
+                setLoading(false);
+            }
         });
-    }, []);
+        return () => { cancelled = true; };
+    }, [externalLookups]);
 
     // Convert tier+division to numeric score (0-43: Iron IV=0, Iron III=1, ..., Challenger=43)
     const DIV_MAP: Record<string, number> = { IV: 0, III: 1, II: 2, I: 3 };
@@ -600,6 +573,22 @@ export default function Lobby() {
             </div>
 
             {/* Empty state */}
+            {members.length > 0 && (
+                <div className="card flex flex-wrap items-center justify-between gap-3 p-3">
+                    <p className="text-xs text-ink-dim">
+                        Load other players’ challenges from SuperLeague by sharing their visible Riot IDs or player IDs with the challenge service.
+                    </p>
+                    <button
+                        type="button"
+                        className="btn-ghost text-xs"
+                        disabled={loading || externalLookups}
+                        onClick={() => setExternalLookups(true)}
+                    >
+                        {externalLookups ? 'Challenge lookups enabled' : 'Load party challenges'}
+                    </button>
+                </div>
+            )}
+
             {!loading && members.length === 0 && (
                 <div className="flex flex-col items-center justify-center py-16 text-ink-ghost">
                     <Users size={32} className="mb-2 opacity-20" />
