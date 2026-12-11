@@ -6,25 +6,27 @@ export default {
   theme: {
     extend: {
       fontFamily: {
-        sans: ['Inter', 'system-ui', 'sans-serif'],
-        display: ['Inter', 'system-ui', 'sans-serif'],
-        mono: ['JetBrains Mono', 'monospace'],
+        sans: ['"Segoe UI Variable Text"', 'system-ui', 'sans-serif'],
+        display: ['"Segoe UI Variable Display"', 'system-ui', 'sans-serif'],
+        mono: ['ui-monospace', 'Consolas', 'monospace'],
       },
       colors: {
         // Deep background layers
-        void:    '#06090F',
-        abyss:   '#080C14',
-        dark:    '#0D1221',
-        surface: '#111827',
-        raised:  '#161D2C',
-        overlay: '#1C2438',
-        muted:   '#232B3E',
+        void:    '#080E0B',
+        abyss:   '#101513',
+        dark:    '#131A17',
+        surface: '#191F1C',
+        raised:  '#222B26',
+        overlay: '#29352E',
+        muted:   '#323F37',
+        line:    '#2C3831',
+        accent:  '#9FF4CE',
 
         // Gold palette
         gold: {
           dim:    '#5C4A1E',
-          DEFAULT:'#C89B3C',
-          bright: '#D4AA50',
+          DEFAULT:'#D9B76A',
+          bright: '#EFCA7A',
           light:  '#E8C96A',
           glow:   '#F0E6D2',
         },
@@ -32,25 +34,25 @@ export default {
         // Hextech blue
         hextech: {
           dim:    '#0A3040',
-          DEFAULT:'#0BC4E3',
-          bright: '#00D4FF',
+          DEFAULT:'#77CFE7',
+          bright: '#A0E9FC',
           glow:   '#B0F0FF',
         },
 
         // Text
         ink: {
-          ghost:   '#3A4560',
-          muted:   '#5A688A',
-          dim:     '#8892AA',
-          DEFAULT: '#C8D0E0',
-          bright:  '#E8ECF4',
-          white:   '#F4F6FA',
+          ghost:   '#899890',
+          muted:   '#A1AEA6',
+          dim:     '#B6C2BA',
+          DEFAULT: '#DCE5DF',
+          bright:  '#F0F6F2',
+          white:   '#FAFCFA',
         },
 
         // Status
-        emerald: '#10D48A',
-        ruby:    '#E84057',
-        amber:   '#F0B232',
+        emerald: '#83D8AE',
+        ruby:    '#F08094',
+        amber:   '#F0C46D',
       },
 
       borderRadius: {
@@ -79,9 +81,9 @@ export default {
         'gold-gradient':    'linear-gradient(135deg, #785A28, #C89B3C, #E8C96A)',
         'gold-subtle':      'linear-gradient(135deg, rgba(120,90,40,0.15), rgba(200,155,60,0.08))',
         'hextech-gradient': 'linear-gradient(135deg, #0A3040, #0BC4E3)',
-        'dark-gradient':    'linear-gradient(180deg, #111827 0%, #0D1221 100%)',
+        'dark-gradient':    'linear-gradient(180deg, #191F1C 0%, #131A17 100%)',
         'surface-gradient': 'linear-gradient(145deg, rgba(255,255,255,0.03) 0%, rgba(255,255,255,0) 100%)',
-        'card-gradient':    'linear-gradient(145deg, #171F32 0%, #111827 100%)',
+        'card-gradient':    'linear-gradient(145deg, #222B26 0%, #191F1C 100%)',
         'glow-gold':        'radial-gradient(circle at 50% 0%, rgba(200,155,60,0.12) 0%, transparent 70%)',
       },
 

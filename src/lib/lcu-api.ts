@@ -164,8 +164,11 @@ export async function getChampionEternals(championId: number): Promise<any> {
 // ── Skins ──
 
 export async function getOwnedSkins(): Promise<any[]> {
-  const raw = await lcuGet('/lol-champions/v1/inventories/local-player/skins-minimal');
-  return toArray(raw);
+  try {
+    return toArray(await invoke('get_owned_skins'));
+  } catch {
+    return [];
+  }
 }
 
 // ── Profile ──
@@ -299,10 +302,6 @@ export async function getRecentMatches(): Promise<any> {
 export async function getAllChampions(): Promise<any[]> {
   const raw = await lcuGet('/lol-champions/v1/owned-champions-minimal');
   return toArray(raw);
-}
-
-export async function getChampionBuilds(championId: number): Promise<any> {
-  return await lcuGet(`/lol-champions/v1/inventories/local-player/champions/${championId}/recommended-item-defaults`);
 }
 
 // ── Summoner Lookup ──

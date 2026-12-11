@@ -1,87 +1,162 @@
 name: Release
 
 on:
-  workflow_dispatch:
   push:
-    branches:
-      - release
-      - beta
+    tags:
+      - 'v[0-9]*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  publish-tauri:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+      wix_version: ${{ steps.tag.outputs.wix_version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: tag
+        name: Validate release tag and source branch
+        run: node .github/scripts/validate-release.mjs
+
+  ci:
+    needs: validate
+    uses: ./.github/workflows/ci.yml
+
+  draft:
+    needs: [validate, ci]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: write
+    outputs:
+      id: ${{ steps.release.outputs.id }}
+    steps:
+      - id: release
+        name: Stage a GitHub Release draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ needs.validate.outputs.prerelease }}
+        run: |
+          tag=$GITHUB_REF_NAME
+          if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft >/dev/null 2>&1; then
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+              --prerelease="$PRERELEASE" --title "SuperLeague $tag" --generate-notes
+          fi
+          release=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json databaseId,isDraft,isPrerelease)
+          jq -e --argjson beta "$PRERELEASE" '.isDraft and .isPrerelease == $beta and .databaseId > 0' <<< "$release"
+          printf 'id=%s\n' "$(jq -r '.databaseId' <<< "$release")" >> "$GITHUB_OUTPUT"
 
+  build:
+    needs: [validate, draft]
+    name: Bundle ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
+      # Tauri Action merges each target into the same draft's latest.json.
+      max-parallel: 1
       matrix:
         include:
-          - platform: macos-latest
-            args: --target aarch64-apple-darwin
-          - platform: macos-latest
-            args: --target x86_64-apple-darwin
-          - platform: windows-latest
-            args: ''
-
-    runs-on: ${{ matrix.platform }}
-
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+            bundles: msi,nsis
+          - os: macos-15
+            target: aarch64-apple-darwin
+            bundles: app,dmg
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            bundles: app,dmg
     steps:
-      - uses: actions/checkout@v4
-
-      - name: setup node
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          node-version: lts/*
-          cache: npm
-
-      - name: install Rust stable
-        uses: dtolnay/rust-toolchain@stable
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
-
-      - name: install frontend dependencies
-        run: npm install --no-audit --no-fund
-
-      - name: normalize updater signing key
+          node-version: '24'
+          package-manager-cache: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - run: npm ci
+      - name: Configure numeric MSI version for beta
+        if: runner.os == 'Windows' && needs.validate.outputs.prerelease == 'true'
         shell: pwsh
         env:
-          RAW_TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          WIX_VERSION: ${{ needs.validate.outputs.wix_version }}
         run: |
-          if ([string]::IsNullOrWhiteSpace($env:RAW_TAURI_SIGNING_PRIVATE_KEY)) {
-            throw "TAURI_SIGNING_PRIVATE_KEY secret is empty."
-          }
-
-          $key = $env:RAW_TAURI_SIGNING_PRIVATE_KEY.Trim()
-          if (-not $key.StartsWith("untrusted comment:")) {
-            try {
-              $decoded = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($key)).Trim()
-            } catch {
-              throw "TAURI_SIGNING_PRIVATE_KEY is not raw key text and could not be base64-decoded."
-            }
-
-            if (-not $decoded.StartsWith("untrusted comment:")) {
-              throw "Decoded TAURI_SIGNING_PRIVATE_KEY does not contain a valid minisign/rsign comment header."
-            }
-
-            $key = $decoded
-          }
-
-          "TAURI_SIGNING_PRIVATE_KEY<<EOF" >> $env:GITHUB_ENV
-          $key >> $env:GITHUB_ENV
-          "EOF" >> $env:GITHUB_ENV
-
-      - uses: tauri-apps/tauri-action@v0.6.2
+          @{ bundle = @{ windows = @{ wix = @{ version = $env:WIX_VERSION } } } } |
+            ConvertTo-Json -Depth 5 -Compress | Set-Content -LiteralPath 'src-tauri/ci-beta-wix.json'
+      - name: Build and attach signed updater assets
+        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: '-'
         with:
-          projectPath: .
-          tagName: ${{ github.ref_name == 'beta' && 'beta-v__VERSION__' || 'v__VERSION__' }}
-          releaseName: ${{ github.ref_name == 'beta' && 'SuperLeague Beta v__VERSION__' || 'SuperLeague v__VERSION__' }}
-          releaseBody: See the assets to download this version and install.
-          releaseDraft: false
-          prerelease: ${{ github.ref_name == 'beta' }}
-          args: ${{ matrix.args }}
+          releaseId: ${{ needs.draft.outputs.id }}
+          tagName: ${{ github.ref_name }}
+          releaseDraft: true
+          prerelease: ${{ needs.validate.outputs.prerelease }}
+          args: >-
+            --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+            ${{ runner.os == 'Windows' && needs.validate.outputs.prerelease == 'true' && '--config src-tauri/ci-beta-wix.json' || '' }}
+            -- --locked
           uploadUpdaterJson: true
           uploadUpdaterSignatures: true
+
+  publish:
+    needs: [validate, draft, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: publish-superleague-release
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PRERELEASE: ${{ needs.validate.outputs.prerelease }}
+      RELEASE_ID: ${{ needs.draft.outputs.id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify the complete draft and publish
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends minisign
+          assets="$RUNNER_TEMP/superleague-release"
+          mkdir -p "$assets"
+          gh release view "$GITHUB_REF_NAME" --json isDraft,isPrerelease,tagName > "$assets/release.json"
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets" --paginate --slurp > "$assets/assets.json"
+          gh release download "$GITHUB_REF_NAME" --dir "$assets" --pattern 'latest.json' \
+            --pattern '*.msi' --pattern '*-setup.exe' --pattern '*.dmg' --pattern '*.app.tar.gz' --pattern '*.sig'
+          node .github/scripts/verify-release.mjs "$assets"
+          gh release upload "$GITHUB_REF_NAME" "$assets/latest.json" --clobber
+
+          if [ "$PRERELEASE" = true ]; then
+            gh release edit "$GITHUB_REF_NAME" --draft=false --prerelease --latest=false
+          else
+            previous=$(gh api graphql -F owner="$GITHUB_REPOSITORY_OWNER" -F name="${GITHUB_REPOSITORY#*/}" \
+              -f query='query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { latestRelease { tagName } } }' \
+              --jq '.data.repository.latestRelease.tagName // empty')
+            newest=$(printf '%s\n' "$previous" "$GITHUB_REF_NAME" | sort -V | tail -n 1)
+            latest=false
+            if [ "$newest" = "$GITHUB_REF_NAME" ]; then latest=true; fi
+            gh release edit "$GITHUB_REF_NAME" --draft=false --prerelease=false --latest="$latest"
+          fi

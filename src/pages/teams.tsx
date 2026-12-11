@@ -1,28 +1,11 @@
-import { useEffect, useState, useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Copy, Check } from 'lucide-react';
-import { getChampionMasteries, getChampionIconUrl, getChallenges } from '@/lib/lcu-api';
-
-// Champion name lookup from Community Dragon
-let championNames: Record<number, string> = {};
-async function loadChampionNames(): Promise<Record<number, string>> {
-  if (Object.keys(championNames).length > 0) return championNames;
-  try {
-    const res = await fetch('https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/v1/champion-summary.json');
-    const data = await res.json();
-    if (Array.isArray(data)) {
-      data.forEach((c: any) => {
-        if (c.id && c.id !== -1) championNames[c.id] = c.name ?? c.alias ?? `#${c.id}`;
-      });
-    }
-  } catch (e) {
-    console.error('Failed to load champion names:', e);
-  }
-  return championNames;
-}
-
-function getChampionName(championId: number): string {
-  return championNames[championId] ?? `Champion #${championId}`;
-}
+import TrackingSection from '@/components/TrackingSection';
+import { useTracking } from '@/hooks/useTracking';
+import { normalizeChallenges } from '@/lib/challenge-progress';
+import { useChampionCatalog } from '@/lib/champion-catalog';
+import { getChampionIconUrl } from '@/lib/lcu-api';
+import { trackingCount, trackingRecords } from '@/lib/tracking-records';
 
 const M_COLOR: Record<number, string> = {
   1: '#5B5A56', 2: '#5B5A56', 3: '#5B5A56', 4: '#5B5A56',
@@ -83,130 +66,43 @@ const TIER_C: Record<string, string> = {
   GRANDMASTER: '#E84057', CHALLENGER: '#F4C874',
 };
 
-interface ChallengeToken {
-  id: number;
-  name: string;
-  currentLevel: string;
-}
-
 export default function Teams() {
-  const [masteries, setMasteries] = useState<any[]>([]);
-  const [challenges, setChallenges] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { snapshot } = useTracking();
+  const catalog = useChampionCatalog();
   const [selectedRegion, setSelectedRegion] = useState<string | null>(null);
   const [selectedHarmony, setSelectedHarmony] = useState<Set<string>>(new Set());
-  const [copied, setCopied] = useState(false);
+  const [copyStatus, setCopyStatus] = useState('');
+  const championNames = useMemo(() => new Map(catalog.map(champion => [champion.id, champion.name])), [catalog]);
+  const masteries = useMemo(() => trackingRecords(snapshot?.masteries).flatMap(row => {
+    const championId = trackingCount(row.championId);
+    if (!championId || !Number.isSafeInteger(championId)) return [];
+    return [{ championId, level: trackingCount(row.championLevel), points: trackingCount(row.championPoints) }];
+  }).sort((a, b) => (b.points ?? 0) - (a.points ?? 0)), [snapshot?.masteries]);
+
+  const challengeTokens = useMemo(() => new Map(normalizeChallenges(snapshot?.challenges).map(token =>
+    [normalizeChallengeName(token.name), token.level],
+  )), [snapshot?.challenges]);
+
+  const filteredChampions = useMemo(() => {
+    const groups = [...selectedHarmony].map(name => HARMONY_CHAMPION_NAMES[name]);
+    if (selectedRegion) groups.unshift(REGION_CHAMPION_NAMES[selectedRegion]);
+    if (!groups.length) return new Set(masteries.map(row => row.championId));
+    const eligible = groups.map(group => new Set(group.map(normalizeChampionName)));
+    return new Set(masteries.flatMap(({ championId }) => {
+      const name = championNames.get(championId);
+      if (!name) return [];
+      const key = normalizeChampionName(name);
+      return eligible.every(group => group.has(key)) ? [championId] : [];
+    }));
+  }, [championNames, masteries, selectedRegion, selectedHarmony]);
 
   useEffect(() => {
-    Promise.all([
-      loadChampionNames(),
-      getChampionMasteries(),
-      getChallenges(),
-    ]).then(([, m, c]) => {
-      if (Array.isArray(m)) {
-        setMasteries(m.sort((a: any, b: any) => (b.championPoints ?? 0) - (a.championPoints ?? 0)));
-      }
-      if (Array.isArray(c)) setChallenges(c);
-      setLoading(false);
-    });
-  }, []);
+    if (!copyStatus) return;
+    const timeout = window.setTimeout(() => setCopyStatus(''), 2000);
+    return () => window.clearTimeout(timeout);
+  }, [copyStatus]);
 
-  const regionToChampionIds = useMemo(() => {
-    const byNormName = new Map<string, number>();
-    for (const m of masteries) {
-      const name = getChampionName(m.championId);
-      if (name && !name.startsWith('#') && !name.startsWith('Champion #')) {
-        byNormName.set(normalizeChampionName(name), m.championId);
-      }
-    }
-
-    const map: Record<string, Set<number>> = {};
-    for (const [region, names] of Object.entries(REGION_CHAMPION_NAMES)) {
-      map[region] = new Set(
-        names
-          .map((name) => byNormName.get(normalizeChampionName(name)))
-          .filter((id): id is number => typeof id === 'number')
-      );
-    }
-
-    return map;
-  }, [masteries]);
-
-  const harmonyToChampionIds = useMemo(() => {
-    const byNormName = new Map<string, number>();
-    for (const m of masteries) {
-      const name = getChampionName(m.championId);
-      if (name && !name.startsWith('#') && !name.startsWith('Champion #')) {
-        byNormName.set(normalizeChampionName(name), m.championId);
-      }
-    }
-
-    const map: Record<string, Set<number>> = {};
-    for (const [challengeName, names] of Object.entries(HARMONY_CHAMPION_NAMES)) {
-      map[challengeName] = new Set(
-        names
-          .map((name) => byNormName.get(normalizeChampionName(name)))
-          .filter((id): id is number => typeof id === 'number')
-      );
-    }
-
-    return map;
-  }, [masteries]);
-
-  // Find challenge tokens
-  const challengeTokens = useMemo(() => {
-    const tokens: Record<string, ChallengeToken> = {};
-    
-    for (const challenge of challenges) {
-      const name = challenge.name ?? challenge.description ?? '';
-      if (HARMONY_CHALLENGES.some(h => normalizeChallengeName(h) === normalizeChallengeName(name)) || GLOBETROTTER_REGIONS.includes(name)) {
-        tokens[normalizeChallengeName(name)] = {
-          id: challenge.id ?? 0,
-          name,
-          currentLevel: challenge.currentLevel ?? challenge.level ?? 'NONE',
-        };
-      }
-    }
-    
-    return tokens;
-  }, [challenges]);
-
-  // Filter champions based on selected filters
-  const filteredChampions = useMemo(() => {
-    if (!selectedRegion && selectedHarmony.size === 0) {
-      // No filters = all champions lit
-      return new Set(masteries.map(m => m.championId));
-    }
-
-    let result: Set<number> | null = null;
-
-    // If region selected, start with that
-    if (selectedRegion) {
-      const regionChamps = regionToChampionIds[selectedRegion];
-      if (regionChamps) {
-        result = new Set(regionChamps);
-      } else {
-        result = new Set();
-      }
-    }
-
-    // Intersect with harmony challenges
-    if (selectedHarmony.size > 0) {
-      for (const harmonyName of selectedHarmony) {
-        const harmonyChamps = harmonyToChampionIds[harmonyName];
-        if (harmonyChamps) {
-          if (result === null) {
-            result = new Set(harmonyChamps);
-          } else {
-            // Intersection
-            result = new Set([...result].filter(id => harmonyChamps.has(id)));
-          }
-        }
-      }
-    }
-
-    return result ?? new Set();
-  }, [selectedRegion, selectedHarmony, masteries, regionToChampionIds, harmonyToChampionIds]);
+  const getChampionName = (id: number) => championNames.get(id) ?? `Champion #${id}`;
 
   const toggleHarmony = (name: string) => {
     const next = new Set(selectedHarmony);
@@ -223,15 +119,17 @@ export default function Teams() {
     }
   };
 
-  const handleCopy = () => {
+  const handleCopy = async () => {
     const names = masteries
       .filter(m => filteredChampions.has(m.championId))
       .map(m => getChampionName(m.championId))
       .join(', ');
-    
-    navigator.clipboard.writeText(names);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    try {
+      await navigator.clipboard.writeText(names);
+      setCopyStatus('Copied!');
+    } catch {
+      setCopyStatus('Clipboard unavailable');
+    }
   };
 
   const displayedMasteries = useMemo(() => {
@@ -245,143 +143,142 @@ export default function Teams() {
   }, [masteries, filteredChampions, selectedRegion, selectedHarmony]);
 
   return (
-    <div className="p-6 animate-slide-up flex gap-5 h-[calc(100vh-80px)]">
-      {/* Left: Champion grid */}
-      <div className="flex-1 flex flex-col min-w-0">
-        <h2 className="text-sm font-semibold text-ink-bright mb-3">
-          Region Team Builder ({filteredChampions.size} champions)
-        </h2>
+    <TrackingSection resource="masteries">
+      <div className="grid items-start gap-4 sm:grid-cols-[minmax(0,1fr)_clamp(225px,28%,310px)]">
+        {/* Left: Champion grid */}
+        <div className="card min-w-0 p-4">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="subheading">Champion pool</h2>
+            <span className="text-xs text-ink-muted tabular-nums">{filteredChampions.size} eligible</span>
+          </div>
 
-        {/* Champion icon grid */}
-        <div className="flex-1 overflow-y-auto no-scrollbar">
-          {loading ? (
-            <div className="grid grid-cols-10 gap-1.5">
-              {Array(40).fill(0).map((_, i) => (
-                <div key={i} className="skeleton w-10 h-10 rounded" />
-              ))}
-            </div>
-          ) : (
-            <div className="grid grid-cols-10 gap-1.5">
-              {displayedMasteries.map((m: any) => {
-                const lvl = m.championLevel ?? 0;
-                const isLit = filteredChampions.has(m.championId);
-                const color = M_COLOR[Math.min(lvl, 10)] ?? '#5B5A56';
+          {/* Champion icon grid */}
+          <div>
+            {displayedMasteries.length === 0 ? (
+              <p className="py-4 text-sm text-ink-muted">No recorded mastery for this account.</p>
+            ) : (
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(2.5rem,1fr))] gap-2.5">
+                {displayedMasteries.map(m => {
+                  const lvl = m.level ?? 0;
+                  const isLit = filteredChampions.has(m.championId);
+                  const color = M_COLOR[Math.min(lvl, 10)] ?? '#5B5A56';
                 
-                return (
-                  <div key={m.championId} className="relative group">
-                    <img
-                      src={getChampionIconUrl(m.championId)}
-                      alt=""
-                      className={`w-10 h-10 rounded object-cover border transition-all ${
-                        isLit 
-                          ? 'border-gold/40 brightness-100' 
-                          : 'border-white/[0.06] brightness-[0.3] grayscale'
-                      }`}
-                      onError={(e) => { (e.target as HTMLImageElement).style.opacity = '0.3'; }}
-                    />
-                    {lvl > 0 && (
-                      <span 
-                        className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded text-[7px] font-bold flex items-center justify-center"
-                        style={{
-                          background: isLit ? color : '#1C2438',
-                          color: isLit ? (lvl >= 5 ? '#0D1221' : '#fff') : '#5B5A56',
-                          border: `1px solid ${isLit ? color : '#2A3548'}40`
-                        }}
-                      >
-                        {lvl}
-                      </span>
-                    )}
-                    {/* Tooltip */}
-                    <div className="hidden group-hover:block absolute left-1/2 -translate-x-1/2 bottom-full mb-1 z-50 px-2 py-1 rounded bg-raised border border-white/[0.1] shadow-xl whitespace-nowrap pointer-events-none">
-                      <span className="text-[10px] text-ink-bright">{getChampionName(m.championId)}</span>
+                  return (
+                    <div key={m.championId} className="relative group">
+                      <img
+                        src={getChampionIconUrl(m.championId)}
+                        alt={getChampionName(m.championId)}
+                        title={getChampionName(m.championId)}
+                        loading="lazy"
+                        decoding="async"
+                        className={`w-full aspect-square rounded object-cover border transition-colors ${
+                          isLit
+                            ? 'border-accent/40'
+                            : 'border-line opacity-60 grayscale'
+                        }`}
+                        onError={(e) => { (e.target as HTMLImageElement).style.opacity = '0.3'; }}
+                      />
+                      {lvl > 0 && (
+                        <span
+                          className="absolute -bottom-0.5 -right-0.5 min-w-4 h-4 px-0.5 rounded text-[9px] font-bold flex items-center justify-center"
+                          style={{
+                            background: isLit ? color : '#1C2438',
+                            color: isLit ? (lvl >= 5 ? '#0D1221' : '#fff') : '#5B5A56',
+                            border: `1px solid ${isLit ? color : '#2A3548'}40`
+                          }}
+                        >
+                          {lvl}
+                        </span>
+                      )}
                     </div>
-                  </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Copy button */}
+          <div className="mt-3">
+            <button type="button" onClick={() => void handleCopy()} disabled={filteredChampions.size === 0} className="btn-ghost w-full text-sm justify-center">
+              {copyStatus === 'Copied!' ? <Check size={13} className="text-emerald" /> : <Copy size={13} />}
+              Copy champion names
+            </button>
+            <span role="status" className="mt-1 block text-xs text-ink-muted">{copyStatus}</span>
+          </div>
+        </div>
+
+        {/* Right: Filters */}
+        <div className="min-w-0 space-y-4 max-sm:row-start-1">
+          {/* Globetrotter (single selection) */}
+          <div className="card p-4">
+            <h3 className="subheading mb-1">Globetrotter regions</h3>
+            <p className="text-xs text-ink-muted mb-3">Select one region</p>
+            <div className="grid grid-cols-2 gap-1.5">
+              {GLOBETROTTER_REGIONS.map((name) => {
+                const tier = challengeTokens.get(normalizeChallengeName(name)) ?? 'NONE';
+                const color = TIER_C[tier] ?? '#5B5A56';
+                const isSelected = selectedRegion === name;
+              
+                return (
+                  <button
+                    key={name}
+                    onClick={() => selectRegion(name)}
+                    aria-pressed={isSelected}
+                    className={`px-2 py-1.5 rounded text-xs font-medium border transition-colors ${
+                      isSelected
+                        ? 'bg-accent/10 border-accent/30 text-accent'
+                        : 'bg-dark border-line text-ink-muted hover:bg-raised'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <div
+                        className="w-2 h-2 rounded-full flex-shrink-0"
+                        style={{ background: isSelected ? color : '#5B5A56' }}
+                      />
+                      <span className="min-w-0 break-words text-left">{name}</span>
+                    </div>
+                  </button>
                 );
               })}
             </div>
-          )}
-        </div>
-
-        {/* Copy button */}
-        <div className="mt-3">
-          <button onClick={handleCopy} className="btn-ghost w-full text-sm justify-center">
-            {copied ? <Check size={13} className="text-emerald" /> : <Copy size={13} />}
-            {copied ? 'Copied!' : 'Copy Champion Names'}
-          </button>
-        </div>
-      </div>
-
-      {/* Right: Filters */}
-      <div className="w-[300px] flex-shrink-0 flex flex-col gap-4 overflow-y-auto no-scrollbar">
-        {/* Globetrotter (single selection) */}
-        <div className="card p-4">
-          <h3 className="text-sm font-semibold text-ink-bright mb-3">Globetrotter (Region)</h3>
-          <p className="text-[10px] text-ink-ghost mb-3">Select one region</p>
-          <div className="grid grid-cols-2 gap-1.5">
-            {GLOBETROTTER_REGIONS.map((name) => {
-              const token = challengeTokens[name];
-              const tier = token?.currentLevel ?? 'NONE';
-              const color = TIER_C[tier] ?? '#5B5A56';
-              const isSelected = selectedRegion === name;
-              
-              return (
-                <button
-                  key={name}
-                  onClick={() => selectRegion(name)}
-                  className={`px-2 py-1.5 rounded text-[10px] font-medium border transition-all ${
-                    isSelected 
-                      ? 'bg-gold/10 border-gold/30 text-gold' 
-                      : 'bg-white/[0.02] border-white/[0.06] text-ink-muted hover:bg-white/[0.04] hover:border-white/[0.1]'
-                  }`}
-                >
-                  <div className="flex items-center gap-1.5">
-                    <div 
-                      className="w-2 h-2 rounded-full flex-shrink-0"
-                      style={{ background: isSelected ? color : '#5B5A56' }}
-                    />
-                    <span className="truncate">{name}</span>
-                  </div>
-                </button>
-              );
-            })}
           </div>
-        </div>
 
-        {/* Harmony (multiple selection) */}
-        <div className="card p-4">
-          <h3 className="text-sm font-semibold text-ink-bright mb-3">Harmony Challenges</h3>
-          <p className="text-[10px] text-ink-ghost mb-3">Select multiple challenges</p>
-          <div className="space-y-1.5">
-            {HARMONY_CHALLENGES.map((name) => {
-              const token = challengeTokens[normalizeChallengeName(name)];
-              const tier = token?.currentLevel ?? 'NONE';
-              const color = TIER_C[tier] ?? '#5B5A56';
-              const isSelected = selectedHarmony.has(name);
+          {/* Harmony (multiple selection) */}
+          <div className="card p-4">
+            <h3 className="subheading mb-1">Harmony challenges</h3>
+            <p className="text-xs text-ink-muted mb-3">Select any combination</p>
+            <div className="space-y-1.5">
+              {HARMONY_CHALLENGES.map((name) => {
+                const tier = challengeTokens.get(normalizeChallengeName(name)) ?? 'NONE';
+                const color = TIER_C[tier] ?? '#5B5A56';
+                const isSelected = selectedHarmony.has(name);
               
-              return (
-                <button
-                  key={name}
-                  onClick={() => toggleHarmony(name)}
-                  className={`w-full px-2 py-1.5 rounded text-[10px] font-medium border transition-all text-left ${
-                    isSelected 
-                      ? 'bg-gold/10 border-gold/30 text-gold' 
-                      : 'bg-white/[0.02] border-white/[0.06] text-ink-muted hover:bg-white/[0.04] hover:border-white/[0.1]'
-                  }`}
-                >
-                  <div className="flex items-center gap-1.5">
-                    <div 
-                      className="w-2 h-2 rounded-full flex-shrink-0"
-                      style={{ background: isSelected ? color : '#5B5A56' }}
-                    />
-                    <span className="truncate flex-1">{name}</span>
-                    {isSelected && <Check size={10} className="flex-shrink-0" />}
-                  </div>
-                </button>
-              );
-            })}
+                return (
+                  <button
+                    key={name}
+                    onClick={() => toggleHarmony(name)}
+                    aria-pressed={isSelected}
+                    className={`w-full px-2 py-1.5 rounded text-xs font-medium border transition-colors text-left ${
+                      isSelected
+                        ? 'bg-accent/10 border-accent/30 text-accent'
+                        : 'bg-dark border-line text-ink-muted hover:bg-raised'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <div
+                        className="w-2 h-2 rounded-full flex-shrink-0"
+                        style={{ background: isSelected ? color : '#5B5A56' }}
+                      />
+                      <span className="min-w-0 flex-1 break-words">{name}</span>
+                      {isSelected && <Check size={10} className="flex-shrink-0" />}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
       </div>
-    </div>
+    </TrackingSection>
   );
 }

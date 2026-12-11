@@ -1,282 +1,230 @@
-import { useEffect, useState, useMemo } from 'react';
-import { Search, ChevronDown, Wrench, Zap, Shield } from 'lucide-react';
-import { getAllChampions, getChampionBuilds, getChampionIconUrl, getItemIconUrl } from '@/lib/lcu-api';
+import { useEffect, useMemo, useState } from 'react';
+import { BookOpen, Search, Wrench } from 'lucide-react';
+import { getAllChampions, getChampionIconUrl, getItemIconUrl, lcuRequest } from '@/lib/lcu-api';
 
-const ROLES = ['TOP', 'JUNGLE', 'MID', 'ADC', 'SUPPORT'] as const;
-const BUILD_TABS = ['Items', 'Runes', 'Abilities'] as const;
-type BuildTab = typeof BUILD_TABS[number];
+type DataObject = Record<string, unknown>;
+type Champion = { id: number; name: string; alias: string };
+type Ability = { key: string; name: string; description: string; icon: string | null };
+type ItemGroup = { label: string; items: { id: number; count: number | null }[] };
+type ItemSet = { label: string; groups: ItemGroup[] };
+type BuildData = { abilities: Ability[]; itemSets: ItemSet[]; hasUnsupportedItemSets: boolean };
+type BuildResult = { championId: number; data: BuildData | null };
+
+function object(value: unknown): DataObject | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as DataObject : null;
+}
+
+function positiveInteger(value: unknown): number | null {
+  const parsed = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
+  return typeof parsed === 'number' && Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function label(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function abilityIcon(path: unknown): string | null {
+  const match = label(path).match(/^\/lol-game-data\/assets\/(assets\/[a-z\d_./-]+\.(?:png|dds))$/i);
+  if (!match || match[1].split('/').some(segment => segment === '..' || segment === '.')) return null;
+  const asset = match[1].toLowerCase().replace(/\.dds$/, '.png');
+  return `https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/${asset}`;
+}
+
+function readBuildData(value: unknown, championId: number): BuildData | null {
+  const data = object(value);
+  if (!data || positiveInteger(data.id) !== championId) return null;
+
+  const abilities = (Array.isArray(data.spells) ? data.spells : []).flatMap((value: unknown) => {
+    const spell = object(value);
+    if (!spell) return [];
+    const key = label(spell.spellKey).toUpperCase();
+    const name = label(spell.name);
+    if (!['Q', 'W', 'E', 'R'].includes(key) || !name) return [];
+    // League's localized descriptions can contain display markup.
+    const description = label(spell.description).replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]*>/g, '');
+    return [{ key, name, description, icon: abilityIcon(spell.abilityIconPath) }];
+  });
+
+  const rawSets: unknown[] = Array.isArray(data.recommendedItemDefaults) ? data.recommendedItemDefaults : [];
+  const itemSets = rawSets.flatMap((value, setIndex): ItemSet[] => {
+    const set = object(value);
+    if (!set || !Array.isArray(set.blocks)) return [];
+    const groups = set.blocks.flatMap((value: unknown, groupIndex): ItemGroup[] => {
+      const block = object(value);
+      if (!block || !Array.isArray(block.items)) return [];
+      const items = block.items.flatMap((value: unknown) => {
+        const item = object(value);
+        const id = positiveInteger(item?.id ?? item?.itemId);
+        return id ? [{ id, count: positiveInteger(item?.count) }] : [];
+      });
+      return items.length ? [{ label: label(block.type) || `Item group ${groupIndex + 1}`, items }] : [];
+    });
+    return groups.length ? [{ label: label(set.title) || `Item set ${setIndex + 1}`, groups }] : [];
+  });
+
+  return {
+    abilities,
+    itemSets,
+    hasUnsupportedItemSets: rawSets.length > itemSets.length
+      || (data.recommendedItemDefaults != null && !Array.isArray(data.recommendedItemDefaults)),
+  };
+}
+
+function readRoster(roster: unknown[]): Champion[] {
+  return roster.flatMap((value): Champion[] => {
+    const champion = object(value);
+    const id = positiveInteger(champion?.id);
+    const alias = label(champion?.alias);
+    const name = label(champion?.name) || alias;
+    if (!id || !name || champion?.isVisibleInClient === false) return [];
+    return [{ id, name, alias }];
+  }).sort((left, right) => left.name.localeCompare(right.name));
+}
 
 export default function Builds() {
-  const [allChamps, setAllChamps] = useState<any[]>([]);
+  const [roster, setRoster] = useState<Champion[] | null>(null);
   const [search, setSearch] = useState('');
-  const [selectedChamp, setSelectedChamp] = useState<any>(null);
-  const [selectedRole, setSelectedRole] = useState('MID');
-  const [buildTab, setBuildTab] = useState<BuildTab>('Items');
-  const [buildData, setBuildData] = useState<any>(null);
-  const [loading, setLoading] = useState(false);
-  const [showPicker, setShowPicker] = useState(false);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [result, setResult] = useState<BuildResult | null>(null);
+  const [retry, setRetry] = useState(0);
 
-  // Fetch champion list
   useEffect(() => {
-    getAllChampions().then((data) => {
-      let list: any[] = [];
-      if (Array.isArray(data)) {
-        list = data;
-      } else if (data && typeof data === 'object') {
-        list = Object.values(data);
-      }
-      // Sort and set
-      list = list
-        .filter((c: any) => c && (c.name || c.alias || c.id))
-        .sort((a: any, b: any) => (a.name ?? a.alias ?? '').localeCompare(b.name ?? b.alias ?? ''));
-      setAllChamps(list);
-    });
+    let active = true;
+    void getAllChampions().then(data => {
+      if (active) setRoster(readRoster(data));
+    }).catch(() => { if (active) setRoster([]); });
+    return () => { active = false; };
   }, []);
 
-  // Fetch builds when champion changes
   useEffect(() => {
-    if (!selectedChamp) return;
-    setLoading(true);
-    setBuildData(null);
-    getChampionBuilds(selectedChamp.id).then((data) => {
-      setBuildData(data);
-      setLoading(false);
-    });
-  }, [selectedChamp]);
-
-  const filteredChamps = useMemo(() => {
-    if (!search) return allChamps.slice(0, 60);
-    return allChamps.filter((c: any) => {
-      const name = (c.name ?? c.alias ?? '').toLowerCase();
-      return name.includes(search.toLowerCase());
-    }).slice(0, 60);
-  }, [allChamps, search]);
-
-  // Extract items from build data
-  const items = useMemo(() => {
-    if (!buildData) return { starting: [], core: [], situational: [] };
-    const builds = Array.isArray(buildData) ? buildData : (typeof buildData === 'object' ? Object.values(buildData) : []) as any[];
-    if (builds.length === 0) return { starting: [], core: [], situational: [] };
-
-    const roleBuild = builds.find((b: any) =>
-      (b.title ?? '').toLowerCase().includes(selectedRole.toLowerCase())
-    ) ?? builds[0];
-
-    if (!roleBuild?.blocks) return { starting: [], core: [], situational: [] };
-    const blocks = roleBuild.blocks as any[];
-    return {
-      starting: blocks[0]?.items?.map((i: any) => i.id ?? i.itemId) ?? [],
-      core: blocks[1]?.items?.map((i: any) => i.id ?? i.itemId) ?? [],
-      situational: blocks.slice(2).flatMap((b: any) => b.items?.map((i: any) => i.id ?? i.itemId) ?? []),
+    if (selectedId === null) return;
+    let active = true;
+    const request = async () => {
+      let data: BuildData | null = null;
+      try {
+        const response = await lcuRequest({
+          method: 'GET',
+          endpoint: `/lol-game-data/assets/v1/champions/${selectedId}.json`,
+        });
+        if (response.status >= 200 && response.status < 300) {
+          data = readBuildData(JSON.parse(response.body), selectedId);
+        }
+      } catch {
+        // The retry action handles a temporary client or payload failure.
+      }
+      if (active) setResult({ championId: selectedId, data });
     };
-  }, [buildData, selectedRole]);
+    void request();
+    return () => { active = false; };
+  }, [selectedId, retry]);
+
+  const query = search.trim().toLocaleLowerCase();
+  const activeChampion = roster?.find(champion => champion.id === selectedId);
+  const options = useMemo(() => (roster ?? []).filter(({ id, name, alias }) =>
+    id === selectedId || name.toLocaleLowerCase().includes(query) || alias.toLocaleLowerCase().includes(query),
+  ), [roster, selectedId, query]);
+  const current = result?.championId === selectedId ? result : null;
+  const championData = current?.data;
 
   return (
-    <div className="p-6 space-y-5 animate-slide-up">
-      {/* Champion selector + Role tabs */}
-      <div className="flex gap-3 items-center flex-wrap">
-        {/* Champion picker */}
-        <div className="relative">
-          <button
-            onClick={() => setShowPicker(!showPicker)}
-            className="btn-surface flex items-center gap-2 text-sm min-w-44"
-          >
-            {selectedChamp ? (
-              <>
-                <img src={getChampionIconUrl(selectedChamp.id)} alt="" className="w-5 h-5 rounded-full" />
-                <span className="text-ink-bright">{selectedChamp.name ?? selectedChamp.alias}</span>
-              </>
-            ) : (
-              <span className="text-ink-muted">Select Champion</span>
-            )}
-            <ChevronDown size={14} className="ml-auto text-ink-ghost" />
-          </button>
-
-          {showPicker && (
-            <div className="absolute top-full mt-1 left-0 w-72 card p-3 z-50 animate-scale-in max-h-80 overflow-hidden flex flex-col">
-              <div className="relative mb-2">
-                <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-ghost" />
-                <input
-                  type="text"
-                  placeholder="Search…"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  className="input-search text-xs py-1.5"
-                  autoFocus
-                />
-              </div>
-              <div className="grid grid-cols-5 gap-1.5 overflow-y-auto max-h-56 no-scrollbar">
-                {filteredChamps.map((c: any) => (
-                  <button
-                    key={c.id}
-                    onClick={() => { setSelectedChamp(c); setShowPicker(false); setSearch(''); }}
-                    className="flex flex-col items-center gap-1 p-1.5 rounded hover:bg-white/[0.06] transition-colors"
-                  >
-                    <img
-                      src={getChampionIconUrl(c.id)}
-                      alt={c.name ?? c.alias}
-                      className="w-9 h-9 rounded-lg border border-white/[0.06] object-cover"
-                      onError={(e) => { (e.target as HTMLImageElement).style.opacity = '0.3'; }}
-                    />
-                    <span className="text-[9px] text-ink-ghost truncate w-full text-center">{c.name ?? c.alias}</span>
-                  </button>
-                ))}
-                {filteredChamps.length === 0 && (
-                  <p className="col-span-5 text-center text-xs text-ink-ghost py-4">No champions found</p>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Role tabs */}
-        <div className="flex gap-1">
-          {ROLES.map(role => (
-            <button
-              key={role}
-              onClick={() => setSelectedRole(role)}
-              className={`px-3 py-2 rounded text-xs font-medium transition-all duration-150 ${
-                selectedRole === role
-                  ? 'bg-gold text-void'
-                  : 'bg-raised text-ink-muted border border-white/[0.06] hover:text-ink'
-              }`}
+    <div className="space-y-5">
+      <section className="card p-4">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="grid gap-1.5 text-sm text-ink-muted">
+            Search champions
+            <span className="relative">
+              <Search size={15} aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2" />
+              <input type="search" value={search} onChange={event => setSearch(event.target.value)} className="input-search" />
+            </span>
+          </label>
+          <label className="grid gap-1.5 text-sm text-ink-muted">
+            Champion
+            <select
+              value={selectedId ?? ''}
+              disabled={options.length === 0}
+              onChange={event => {
+                setSelectedId(positiveInteger(event.target.value));
+                setResult(null);
+              }}
+              className="select"
             >
-              {role}
-            </button>
-          ))}
+              <option value="">{roster === null ? 'Loading the roster…' : options.length ? 'Select a champion' : 'No champions found'}</option>
+              {options.map(champion => <option key={champion.id} value={champion.id}>{champion.name}</option>)}
+            </select>
+          </label>
         </div>
+      </section>
 
-        {allChamps.length > 0 && (
-          <span className="text-xs text-ink-ghost ml-auto">{allChamps.length} champions</span>
-        )}
-      </div>
-
-      {/* Empty state */}
-      {!selectedChamp && (
-        <div className="flex flex-col items-center justify-center py-24 text-ink-ghost">
-          <Wrench size={40} className="mb-3 opacity-20" />
-          <p className="text-sm font-medium text-ink-dim">Select a champion</p>
-          <p className="text-xs mt-1">Choose a champion to see recommended builds</p>
+      {!activeChampion ? (
+        <div className="page-empty">
+          <Wrench size={26} className="text-accent" aria-hidden="true" />
+          <h2>{roster === null ? 'Loading champion roster' : roster.length ? 'Select a champion' : 'Champion roster unavailable'}</h2>
+          {roster && <p>{roster.length ? 'Browse League’s item data and ability descriptions.' : 'Reconnect to League to load the champion roster.'}</p>}
         </div>
-      )}
-
-      {/* Build content */}
-      {selectedChamp && (
+      ) : (
         <>
-          {/* Champion header */}
-          <div className="card p-4 flex items-center gap-4">
-            <img
-              src={getChampionIconUrl(selectedChamp.id)}
-              alt={selectedChamp.name}
-              className="w-12 h-12 rounded-lg border border-gold/30 object-cover"
-            />
-            <div className="min-w-0">
-              <h2 className="text-base font-semibold text-ink-bright">{selectedChamp.name ?? selectedChamp.alias}</h2>
-              <p className="text-xs text-ink-muted">{selectedRole} · Recommended Build</p>
-            </div>
+          <div className="card flex items-center gap-3 p-4">
+            <img src={getChampionIconUrl(activeChampion.id)} alt="" className="h-10 w-10 rounded object-cover" />
+            <h2 className="subheading">{activeChampion.name}</h2>
           </div>
 
-          {/* Build tabs */}
-          <div className="tab-bar">
-            {BUILD_TABS.map(tab => (
-              <button
-                key={tab}
-                onClick={() => setBuildTab(tab)}
-                className={`tab flex items-center gap-1.5 ${buildTab === tab ? 'active' : ''}`}
-              >
-                {tab === 'Items' && <Wrench size={12} />}
-                {tab === 'Runes' && <Shield size={12} />}
-                {tab === 'Abilities' && <Zap size={12} />}
-                {tab}
-              </button>
-            ))}
-          </div>
-
-          {loading ? (
-            <div className="space-y-3">
-              {Array(3).fill(0).map((_, i) => (
-                <div key={i} className="card p-4 space-y-3">
-                  <div className="skeleton h-4 w-32 rounded" />
-                  <div className="flex gap-2">
-                    {Array(4).fill(0).map((_, j) => <div key={j} className="skeleton w-12 h-12 rounded" />)}
-                  </div>
-                </div>
-              ))}
+          {!current ? (
+            <p role="status" className="card p-4 text-sm text-ink-muted">Loading champion data…</p>
+          ) : !championData ? (
+            <div className="page-empty">
+              <h2>Champion data unavailable</h2>
+              <button type="button" className="btn-ghost" onClick={() => { setResult(null); setRetry(value => value + 1); }}>Try again</button>
             </div>
           ) : (
-            <>
-              {buildTab === 'Items' && (
-                <div className="space-y-3">
-                  {items.starting.length > 0 && (
-                    <div className="card p-4">
-                      <h3 className="text-xs font-semibold text-ink-dim uppercase tracking-wider mb-3">Starting Items</h3>
-                      <div className="flex gap-2 flex-wrap">
-                        {items.starting.map((id: number, i: number) => (
-                          <div key={i} className="w-12 h-12 rounded border border-white/[0.08] bg-dark overflow-hidden">
-                            <img src={getItemIconUrl(id)} alt="" className="w-full h-full object-cover"
-                              onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }} />
-                          </div>
-                        ))}
-                      </div>
+            <div className="space-y-4">
+              <section className="card space-y-3 p-4">
+                <h3 className="subheading flex items-center gap-2"><Wrench size={16} aria-hidden="true" className="text-accent" />Recommended item sets</h3>
+                {championData.itemSets.map((set, index) => (
+                  <div key={index} className="card-inset space-y-3">
+                    <h4 className="font-semibold">{set.label}</h4>
+                    <div className="page-grid">
+                      {set.groups.map((group, groupIndex) => (
+                        <div key={groupIndex}>
+                          <h5 className="mb-1.5 text-sm capitalize text-ink-muted">{group.label}</h5>
+                          <ul className="flex flex-wrap gap-2">
+                            {group.items.map(({ id, count }, itemIndex) => (
+                              <li key={itemIndex} className="relative rounded border border-line bg-surface">
+                                <img src={getItemIconUrl(id)} alt={`Item ${id}`} className="h-9 w-9 rounded" />
+                                {count !== null && count > 1 && <span className="absolute -bottom-1 -right-1 rounded bg-void px-1 text-[10px]">×{count}</span>}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ))}
                     </div>
-                  )}
+                  </div>
+                ))}
+                {championData.hasUnsupportedItemSets ? (
+                  <p className="text-sm text-ink-muted">The client returned item sets in an unsupported format.</p>
+                ) : championData.itemSets.length === 0 && (
+                  <p className="text-sm text-ink-muted">League’s client data has no recommended item sets for this champion.</p>
+                )}
+              </section>
 
-                  {items.core.length > 0 && (
-                    <div className="card p-4">
-                      <h3 className="text-xs font-semibold text-ink-dim uppercase tracking-wider mb-3">Core Build</h3>
-                      <div className="flex gap-2 flex-wrap">
-                        {items.core.map((id: number, i: number) => (
-                          <div key={i} className="flex flex-col items-center gap-1">
-                            <div className="w-14 h-14 rounded-lg border-2 border-gold/20 bg-dark overflow-hidden">
-                              <img src={getItemIconUrl(id)} alt="" className="w-full h-full object-cover"
-                                onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }} />
-                            </div>
-                            <span className="text-[10px] text-ink-ghost">Slot {i + 1}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {items.situational.length > 0 && (
-                    <div className="card p-4">
-                      <h3 className="text-xs font-semibold text-ink-dim uppercase tracking-wider mb-3">Situational</h3>
-                      <div className="flex flex-wrap gap-2">
-                        {items.situational.map((id: number, i: number) => (
-                          <div key={i} className="w-10 h-10 rounded border border-white/[0.06] bg-dark overflow-hidden">
-                            <img src={getItemIconUrl(id)} alt="" className="w-full h-full object-cover"
-                              onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }} />
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {items.starting.length === 0 && items.core.length === 0 && (
-                    <div className="card p-6 text-center text-ink-ghost">
-                      <p className="text-sm text-ink-dim">No build data for this combination</p>
-                      <p className="text-xs mt-1">Try a different role</p>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {buildTab === 'Runes' && (
-                <div className="card p-6 text-center text-ink-ghost">
-                  <Shield size={32} className="mx-auto mb-2 opacity-20" />
-                  <p className="text-sm text-ink-dim">Rune data from LCU builds</p>
-                  <p className="text-xs mt-1">Available when a champion has recommended rune pages</p>
-                </div>
-              )}
-
-              {buildTab === 'Abilities' && (
-                <div className="card p-6 text-center text-ink-ghost">
-                  <Zap size={32} className="mx-auto mb-2 opacity-20" />
-                  <p className="text-sm text-ink-dim">Ability order data</p>
-                  <p className="text-xs mt-1">Available when a champion has recommended ability order</p>
-                </div>
-              )}
-            </>
+              <section className="card space-y-3 p-4">
+                <h3 className="subheading flex items-center gap-2"><BookOpen size={16} aria-hidden="true" className="text-accent" />Abilities</h3>
+                <p className="text-sm text-ink-muted">Rune recommendations and level-up order are unavailable in the League client data.</p>
+                {championData.abilities.length ? (
+                  <div className="page-grid">
+                    {championData.abilities.map(({ key, name, description, icon }) => (
+                      <article key={key} className="card-inset min-w-0">
+                        <div className="mb-2 flex items-center gap-2">
+                          {icon && <img src={icon} alt="" className="h-8 w-8 rounded" onError={event => { event.currentTarget.hidden = true; }} />}
+                          <kbd className="rounded border border-line bg-raised px-1.5 py-0.5 text-xs text-accent">{key}</kbd>
+                          <h4 className="font-semibold text-ink-bright">{name}</h4>
+                        </div>
+                        {description && <p className="text-sm leading-relaxed text-ink-muted">{description}</p>}
+                      </article>
+                    ))}
+                  </div>
+                ) : <p className="text-sm text-ink-muted">The client provides no ability descriptions for this champion.</p>}
+              </section>
+            </div>
           )}
         </>
       )}
