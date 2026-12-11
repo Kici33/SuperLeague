@@ -1,231 +1,266 @@
-import { useState, useEffect } from 'react';
-import { Webhook, Settings, RefreshCw, Check, AlertTriangle } from 'lucide-react';
+import { isTauri } from '@tauri-apps/api/core';
+import { ArrowDownToLine, Check, Database, Radio, RefreshCw, Save, Webhook } from 'lucide-react';
+import { useState, type FormEvent } from 'react';
+import type { AppUpdater } from '@/hooks/useUpdater';
 import { testDiscordWebhook } from '@/lib/lcu-api';
 import type { AppSettings } from '@/lib/types';
 
-const DEFAULT_SETTINGS: AppSettings = {
-  discordWebhookUrl: '',
-  refreshInterval: 6,
-  autoConnect: true,
-  showNotifications: true,
-  releaseChannel: 'stable',
-  theme: 'dark',
-  activeAccountId: null,
+type SettingsProps = {
+  settings: AppSettings;
+  save: (next: AppSettings) => void;
+  updater: AppUpdater;
 };
 
-const SECTION_TABS = ['General', 'Discord'] as const;
-type SectionTab = typeof SECTION_TABS[number];
+function UpdateControls({ updater, channelChanged }: { updater: AppUpdater; channelChanged: boolean }) {
+  const { status, version, check, install } = updater;
+  const downloading = status.kind === 'downloading';
+  const installing = status.kind === 'installing' || status.kind === 'restarting';
+  const busy = status.kind === 'checking' || downloading || installing;
+  const canCheck = status.kind !== 'unsupported' && !busy && !channelChanged;
 
-/* ── Toggle switch ── */
-function Toggle({ on, onChange }: { on: boolean; onChange: () => void }) {
+  let message = '';
+  if (channelChanged) {
+    message = 'Save your settings to check the selected channel.';
+  } else {
+    switch (status.kind) {
+      case 'unsupported': message = 'Updates are available in installed desktop releases.'; break;
+      case 'idle': message = 'SuperLeague checks for updates automatically.'; break;
+      case 'checking': message = 'Checking for updates…'; break;
+      case 'current': message = 'You’re up to date on this channel.'; break;
+      case 'available': message = `Version ${status.update.version} is available.`; break;
+      case 'downloading': message = `Downloading version ${status.update.version}…`; break;
+      case 'installing': message = `Verifying and installing version ${status.update.version}…`; break;
+      case 'restarting': message = 'Restarting SuperLeague…'; break;
+      case 'error': message = 'The update could not be completed. Check again to retry.'; break;
+    }
+  }
+
   return (
-    <button
-      onClick={onChange}
-      className={`relative w-10 h-[22px] rounded-full transition-colors duration-200 flex-shrink-0 ${
-        on ? 'bg-gold' : 'bg-muted'
-      }`}
-    >
-      <div
-        className={`absolute top-[3px] w-4 h-4 rounded-full bg-white shadow-sm transition-transform duration-200 ${
-          on ? 'translate-x-[22px]' : 'translate-x-[3px]'
-        }`}
-      />
-    </button>
+    <div className="space-y-3">
+      {version && <p className="text-sm text-ink-dim">Installed version <strong className="ml-1 font-mono font-medium text-ink-bright">{version}</strong></p>}
+      <div role="status" className="space-y-2">
+        <p className={status.kind === 'error' && !channelChanged ? 'text-sm text-ruby' : 'text-sm text-ink-dim'}>
+          {message}
+        </p>
+        {downloading && (
+          <progress
+            aria-label="Update download progress"
+            className="h-2 w-full accent-accent"
+            value={status.progress.total ? Math.min(status.progress.bytes, status.progress.total) : undefined}
+            max={status.progress.total ?? undefined}
+          />
+        )}
+      </div>
+      {status.kind === 'error' && !channelChanged && (
+        <details className="text-sm text-ink-dim">
+          <summary className="cursor-pointer rounded-sm">Error details</summary>
+          <p className="mt-2 break-words">{status.message}</p>
+        </details>
+      )}
+      {status.kind === 'available' && !channelChanged && status.update.notes?.trim() && (
+        <details className="text-sm text-ink-dim">
+          <summary className="cursor-pointer rounded-sm">Release notes</summary>
+          <div className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md bg-dark p-3" tabIndex={0} aria-label="Release notes">
+            {status.update.notes}
+          </div>
+        </details>
+      )}
+      <div className="flex flex-wrap gap-2">
+        {status.kind === 'available' && !channelChanged && (
+          <button type="button" className="btn-primary min-h-9" onClick={install}>
+            <ArrowDownToLine size={16} aria-hidden="true" />
+            Install and restart
+          </button>
+        )}
+        {status.kind !== 'unsupported' && (
+          <button type="button" className="btn-ghost min-h-9" onClick={check} disabled={!canCheck}>
+            <RefreshCw size={15} aria-hidden="true" className={status.kind === 'checking' ? 'animate-spin' : undefined} />
+            Check for updates
+          </button>
+        )}
+      </div>
+    </div>
   );
 }
 
-export default function SettingsPage() {
-  const [activeSection, setActiveSection] = useState<SectionTab>('General');
-  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+export default function SettingsPage({ settings, save, updater }: SettingsProps) {
+  const [draft, setDraft] = useState({
+    autoConnect: settings.autoConnect,
+    refreshInterval: String(settings.refreshInterval),
+    releaseChannel: settings.releaseChannel,
+    discordWebhookUrl: settings.discordWebhookUrl,
+  });
+  const [saveMessage, setSaveMessage] = useState('');
   const [webhookStatus, setWebhookStatus] = useState<'idle' | 'testing' | 'success' | 'error'>('idle');
-  const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
 
-  useEffect(() => {
+  const discordWebhookUrl = draft.discordWebhookUrl.trim();
+  const refreshInterval = Number(draft.refreshInterval);
+  const channelChanged = settings.releaseChannel !== draft.releaseChannel;
+  const canSelectChannel = !['downloading', 'installing', 'restarting'].includes(updater.status.kind);
+  const dirty = settings.autoConnect !== draft.autoConnect
+    || settings.refreshInterval !== refreshInterval
+    || settings.discordWebhookUrl !== discordWebhookUrl
+    || channelChanged;
+
+  function updateDraft<Key extends keyof typeof draft>(key: Key, value: (typeof draft)[Key]) {
+    setDraft(previous => ({ ...previous, [key]: value }));
+    setSaveMessage('');
+  }
+
+  const handleSave = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!dirty || (channelChanged && !canSelectChannel)) return;
     try {
-      const stored = localStorage.getItem('superleague_settings');
-      if (stored) setSettings({ ...DEFAULT_SETTINGS, ...JSON.parse(stored) });
-    } catch {}
-  }, []);
-
-  const handleSave = async () => {
-    setSaving(true);
-    localStorage.setItem('superleague_settings', JSON.stringify(settings));
-    await new Promise(r => setTimeout(r, 400));
-    setSaving(false);
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2000);
+      save({ ...settings, ...draft, refreshInterval, discordWebhookUrl });
+      setSaveMessage('Settings saved.');
+    } catch {
+      setSaveMessage('SuperLeague couldn’t save your settings.');
+    }
   };
 
-  const handleTestWebhook = async () => {
-    if (!settings.discordWebhookUrl) return;
+  const handleWebhookTest = async () => {
+    if (!discordWebhookUrl || webhookStatus === 'testing') return;
     setWebhookStatus('testing');
-    const ok = await testDiscordWebhook(settings.discordWebhookUrl);
-    setWebhookStatus(ok ? 'success' : 'error');
-    setTimeout(() => setWebhookStatus('idle'), 3000);
+    const sent = await testDiscordWebhook(discordWebhookUrl);
+    setWebhookStatus(sent ? 'success' : 'error');
   };
 
   return (
-    <div className="p-6 space-y-5 animate-slide-up">
-      {/* Header */}
-      <div className="flex items-center justify-between">
-        <div />
-        <button onClick={handleSave} disabled={saving} className="btn-gold text-sm">
-          {saved ? <Check size={14} /> : <Settings size={14} />}
-          {saving ? 'Saving…' : saved ? 'Saved!' : 'Save Settings'}
+    <form className="pb-6" onSubmit={handleSave}>
+      <div className="mb-4 flex min-h-9 flex-wrap items-center justify-end gap-x-3 gap-y-2">
+        <p role="status" className="text-sm text-ink-dim">{saveMessage}</p>
+        <button type="submit" className="btn-primary min-h-9" disabled={!dirty || (channelChanged && !canSelectChannel)}>
+          {saveMessage === 'Settings saved.' ? <Check size={16} aria-hidden="true" /> : <Save size={16} aria-hidden="true" />}
+          Save settings
         </button>
       </div>
 
-      {/* Section tabs */}
-      <div className="tab-bar">
-        {SECTION_TABS.map((tab) => (
-          <button
-            key={tab}
-            onClick={() => setActiveSection(tab)}
-            className={`tab flex items-center gap-1.5 ${activeSection === tab ? 'active' : ''}`}
-          >
-            {tab === 'Discord' && <Webhook size={13} />}
-            {tab === 'General' && <Settings size={13} />}
-            {tab}
-          </button>
-        ))}
-      </div>
+      <div className="grid items-start gap-4 min-[1100px]:grid-cols-2">
+        <section className="card min-w-0 space-y-4 p-5" aria-labelledby="updates-heading">
+          <h2 id="updates-heading" className="subheading flex items-center gap-2">
+            <ArrowDownToLine size={17} className="text-accent" aria-hidden="true" />
+            App updates
+          </h2>
+          <div className="space-y-2">
+            <label htmlFor="settings-channel" className="block text-sm font-medium text-ink">Release channel</label>
+            <select
+              id="settings-channel"
+              className="input min-h-9 max-w-56"
+              value={draft.releaseChannel}
+              disabled={!canSelectChannel}
+              aria-describedby="settings-channel-hint"
+              onChange={(event) => updateDraft('releaseChannel', event.target.value === 'beta' ? 'beta' : 'stable')}
+            >
+              <option value="stable">Stable</option>
+              <option value="beta">Beta</option>
+            </select>
+            <p className="text-sm text-ink-dim" id="settings-channel-hint">Beta includes early features and may be less reliable.</p>
+          </div>
+          <div className="border-t border-white/10 pt-4">
+            <UpdateControls updater={updater} channelChanged={channelChanged} />
+          </div>
+        </section>
 
-      {/* ── General ── */}
-      {activeSection === 'General' && (
-        <div className="space-y-4">
-          <div className="card p-4 space-y-4">
-            <h3 className="text-sm font-semibold text-ink-bright">Connection</h3>
-            <div className="space-y-4">
-              <div className="flex items-center justify-between gap-4">
-                <div className="min-w-0">
-                  <p className="text-sm text-ink-bright">Auto-connect</p>
-                  <p className="text-xs text-ink-ghost">Detect and connect when League launches</p>
-                </div>
-                <Toggle on={settings.autoConnect} onChange={() => setSettings({ ...settings, autoConnect: !settings.autoConnect })} />
+        <div className="grid min-w-0 gap-4">
+          <section className="card space-y-4 p-5" aria-labelledby="connection-heading">
+            <h2 id="connection-heading" className="subheading flex items-center gap-2">
+              <Radio size={17} className="text-accent" aria-hidden="true" />
+              League connection
+            </h2>
+            <div className="space-y-1">
+              <label className="inline-flex min-h-8 cursor-pointer items-center gap-3 text-sm text-ink">
+                <input
+                  type="checkbox"
+                  className="size-4 accent-accent"
+                  checked={draft.autoConnect}
+                  aria-describedby="settings-auto-connect-hint"
+                  onChange={(event) => updateDraft('autoConnect', event.target.checked)}
+                />
+                Connect automatically
+              </label>
+              <p className="text-sm text-ink-dim" id="settings-auto-connect-hint">Detect League of Legends when it opens.</p>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-4">
+              <div>
+                <label htmlFor="settings-refresh" className="block text-sm font-medium text-ink">Refresh interval</label>
+                <p className="mt-1 text-sm text-ink-dim" id="settings-refresh-hint">Time between connection checks.</p>
               </div>
-
-              <div className="flex items-center justify-between gap-4">
-                <div className="min-w-0">
-                  <p className="text-sm text-ink-bright">Refresh interval</p>
-                  <p className="text-xs text-ink-ghost">Polling frequency</p>
-                </div>
-                <div className="flex items-center gap-2 flex-shrink-0">
-                  <input
-                    type="number"
-                    value={settings.refreshInterval}
-                    onChange={(e) => setSettings({ ...settings, refreshInterval: Number(e.target.value) })}
-                    className="input w-16 text-sm text-center"
-                    min={2} max={60}
-                  />
-                  <span className="text-xs text-ink-ghost">sec</span>
-                </div>
+              <div className="flex items-center gap-2">
+                <input
+                  id="settings-refresh"
+                  type="number"
+                  value={draft.refreshInterval}
+                  onChange={(event) => updateDraft('refreshInterval', event.target.value)}
+                  className="input min-h-9 w-20"
+                  aria-describedby="settings-refresh-hint settings-refresh-unit"
+                  min={2}
+                  max={60}
+                  step="any"
+                  required
+                />
+                <span id="settings-refresh-unit" className="text-sm text-ink-dim">seconds</span>
               </div>
             </div>
-          </div>
+          </section>
 
-          <div className="card p-4 space-y-4">
-            <h3 className="text-sm font-semibold text-ink-bright">Notifications</h3>
-            <div className="flex items-center justify-between gap-4">
-              <div className="min-w-0">
-                <p className="text-sm text-ink-bright">Desktop notifications</p>
-                <p className="text-xs text-ink-ghost">Show system alerts for milestones</p>
-              </div>
-              <Toggle on={settings.showNotifications} onChange={() => setSettings({ ...settings, showNotifications: !settings.showNotifications })} />
-            </div>
-          </div>
-
-          <div className="card p-4 space-y-3">
-            <h3 className="text-sm font-semibold text-ink-bright">Release Channel</h3>
-            <p className="text-xs text-ink-ghost">
-              Choose which updates to receive. Beta may include unfinished features.
-            </p>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => setSettings({ ...settings, releaseChannel: 'stable' })}
-                className={`btn-ghost text-sm ${settings.releaseChannel === 'stable' ? 'border-gold/40 text-gold bg-gold/10' : ''}`}
-              >
-                Stable
-              </button>
-              <button
-                type="button"
-                onClick={() => setSettings({ ...settings, releaseChannel: 'beta' })}
-                className={`btn-ghost text-sm ${settings.releaseChannel === 'beta' ? 'border-gold/40 text-gold bg-gold/10' : ''}`}
-              >
-                Beta
-              </button>
-            </div>
-          </div>
-
-          <div className="card p-4 space-y-3">
-            <h3 className="text-sm font-semibold text-ink-bright">Data</h3>
-            <div className="flex gap-2">
-              <button className="btn-ghost text-sm">Export Data</button>
-              <button className="btn-danger text-sm">Clear History</button>
-            </div>
-            <p className="text-xs text-ink-ghost">
-              Data is stored locally in SQLite. Nothing is sent to external servers.
-            </p>
-          </div>
-        </div>
-      )}
-
-      {/* ── Discord ── */}
-      {activeSection === 'Discord' && (
-        <div className="space-y-4">
-          <div className="card p-4 space-y-3">
-            <h3 className="text-sm font-semibold text-ink-bright flex items-center gap-2">
-              <Webhook size={14} className="text-hextech" />
-              Discord Webhook
-            </h3>
-            <p className="text-xs text-ink-muted">
-              Post match results, mastery milestones, and challenge unlocks to a Discord channel.
-            </p>
+          <section className="card space-y-3 p-5" aria-labelledby="discord-heading">
+            <h2 id="discord-heading" className="subheading flex items-center gap-2">
+              <Webhook size={17} className="text-accent" aria-hidden="true" />
+              Discord
+            </h2>
+            <p id="settings-discord-hint" className="text-sm text-ink-dim">Send a test message to the Discord channel connected to this webhook.</p>
+            <label htmlFor="settings-webhook" className="block text-sm font-medium text-ink">Webhook URL</label>
             <input
-              type="url"
-              value={settings.discordWebhookUrl}
-              onChange={(e) => setSettings({ ...settings, discordWebhookUrl: e.target.value })}
+              id="settings-webhook"
+              type="password"
+              value={draft.discordWebhookUrl}
+              onChange={(event) => {
+                updateDraft('discordWebhookUrl', event.target.value);
+                setWebhookStatus('idle');
+              }}
+              autoComplete="off"
+              spellCheck={false}
+              aria-describedby="settings-discord-hint"
               placeholder="https://discord.com/api/webhooks/…"
-              className="input font-mono text-xs"
+              className="input min-h-9 font-mono"
+              disabled={webhookStatus === 'testing'}
             />
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <button
-                onClick={handleTestWebhook}
-                disabled={webhookStatus === 'testing' || !settings.discordWebhookUrl}
-                className="btn-ghost flex items-center gap-2 text-sm"
+                type="button"
+                onClick={handleWebhookTest}
+                className="btn-ghost min-h-9"
+                disabled={!isTauri() || !discordWebhookUrl || webhookStatus === 'testing'}
               >
-                {webhookStatus === 'testing' && <RefreshCw size={13} className="animate-spin" />}
-                {webhookStatus === 'success' && <Check size={13} className="text-emerald" />}
-                {webhookStatus === 'error' && <AlertTriangle size={13} className="text-ruby" />}
-                {webhookStatus === 'idle' && <Webhook size={13} />}
-                {webhookStatus === 'testing' ? 'Testing…' : webhookStatus === 'success' ? 'Success!' : webhookStatus === 'error' ? 'Failed' : 'Test Webhook'}
+                {webhookStatus === 'testing' && <RefreshCw size={15} aria-hidden="true" className="animate-spin" />}
+                Send test message
               </button>
-              {webhookStatus === 'success' && <p className="text-xs text-emerald">Message sent!</p>}
-              {webhookStatus === 'error' && <p className="text-xs text-ruby">Check your URL</p>}
+              <p role="status" className={`text-sm ${webhookStatus === 'error' ? 'text-ruby' : 'text-ink-dim'}`}>
+                {webhookStatus === 'testing' && 'Sending…'}
+                {webhookStatus === 'success' && 'Test message sent.'}
+                {webhookStatus === 'error' && 'Sending failed. Check your webhook URL and connection.'}
+              </p>
             </div>
-          </div>
-
-          <div className="card p-4 space-y-3">
-            <h3 className="text-sm font-semibold text-ink-bright">What to Post</h3>
-            <div className="space-y-2.5">
-              {[
-                'Match results (win/loss, KDA)',
-                'Mastery level-up milestones',
-                'Challenge completions',
-                'New skin unlocks',
-              ].map((label) => (
-                <label key={label} className="flex items-center gap-3 cursor-pointer group">
-                  <div className="w-4 h-4 rounded bg-gold/20 border border-gold/40 flex items-center justify-center group-hover:border-gold/60 transition-colors">
-                    <Check size={10} className="text-gold" />
-                  </div>
-                  <span className="text-sm text-ink-dim group-hover:text-ink transition-colors">{label}</span>
-                </label>
-              ))}
-            </div>
-          </div>
+          </section>
         </div>
-      )}
-    </div>
+
+        <section className="card space-y-3 p-5 min-[1100px]:col-span-2" aria-labelledby="data-heading">
+          <h2 id="data-heading" className="subheading flex items-center gap-2">
+            <Database size={17} className="text-accent" aria-hidden="true" />
+            Data and privacy
+          </h2>
+          <p className="max-w-prose text-sm text-ink-dim">
+            SuperLeague stores account progress on this device so you can view the last saved data while League is closed.
+            Lobby challenge lookups can send visible Riot player identifiers to the SuperLeague service.
+            Update checks contact GitHub, and webhook tests send a message to Discord.
+          </p>
+          <p className="max-w-prose border-t border-white/10 pt-3 text-sm text-ink-dim">
+            SuperLeague is an independent companion app. Riot Games does not endorse it.
+            SuperLeague represents its own views, separate from Riot Games and anyone involved in producing or managing its properties.
+            Riot Games and its properties are trademarks or registered trademarks of Riot Games, Inc.
+          </p>
+        </section>
+      </div>
+    </form>
   );
 }

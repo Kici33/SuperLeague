@@ -1,117 +1,38 @@
-import {
-  Home, Users, Trophy, Star, Swords, Flame, Palette,
-  Wrench, Globe, UserPen, Bug, Settings, UserCircle, Shuffle,
-} from 'lucide-react';
-import type { ComponentType } from 'react';
+import { Activity, Bug, ChartNoAxesCombined, CircleUserRound, Flag, FlaskConical, Gem, Layers3, LayoutGrid, Settings, Shield, Shuffle, Swords, Trophy, Users, type LucideIcon } from 'lucide-react';
+import { lazy, type ComponentType } from 'react';
 
-import Dashboard from '@/pages/dashboard';
-import Lobby from '@/pages/lobby';
-import Challenges from '@/pages/challenges';
-import Mastery from '@/pages/mastery';
-import ChampionBreakdown from '@/pages/champion';
-import Eternals from '@/pages/eternals';
-import Skins from '@/pages/skins';
-import Builds from '@/pages/builds';
-import Randomizer from '@/pages/randomizer';
-import Teams from '@/pages/teams';
-import Profile from '@/pages/profile';
-import Accounts from '@/pages/accounts';
-import Debug from '@/pages/debug';
-import SettingsPage from '@/pages/settings';
-
-export interface PageConfig {
-  title: string;
-  icon: ComponentType<{ size?: number; className?: string }>;
-  component: ComponentType;
-  description: string;
-}
-
-export const pages: Record<string, PageConfig> = {
-  dashboard: {
-    title: 'Dashboard',
-    icon: Home,
-    component: Dashboard,
-    description: 'Overview & mastery class progress',
-  },
-  lobby: {
-    title: 'Lobby',
-    icon: Users,
-    component: Lobby,
-    description: 'Live lobby tracker',
-  },
-  challenges: {
-    title: 'Challenges',
-    icon: Trophy,
-    component: Challenges,
-    description: 'Challenge progress & tokens',
-  },
-  mastery: {
-    title: 'Mastery',
-    icon: Star,
-    component: Mastery,
-    description: 'Champion mastery & tracking',
-  },
-  champion: {
-    title: 'Champion',
-    icon: Swords,
-    component: ChampionBreakdown,
-    description: 'Dedicated champion breakdown',
-  },
-  eternals: {
-    title: 'Eternals',
-    icon: Flame,
-    component: Eternals,
-    description: 'Eternals progress',
-  },
-  skins: {
-    title: 'Skins',
-    icon: Palette,
-    component: Skins,
-    description: 'Skin collection progress',
-  },
-  builds: {
-    title: 'Builds',
-    icon: Wrench,
-    component: Builds,
-    description: 'Champion build recommendations',
-  },
-  randomizer: {
-    title: 'Randomizer',
-    icon: Shuffle,
-    component: Randomizer,
-    description: 'Random champion, runes, spells & builds',
-  },
-  teams: {
-    title: 'Regions',
-    icon: Globe,
-    component: Teams,
-    description: 'Region team builder',
-  },
-  profile: {
-    title: 'Profile',
-    icon: UserPen,
-    component: Profile,
-    description: 'Customize your profile',
-  },
-  accounts: {
-    title: 'Accounts',
-    icon: UserCircle,
-    component: Accounts,
-    description: 'Manage & switch accounts',
-  },
-  debug: {
-    title: 'Debug',
-    icon: Bug,
-    component: Debug,
-    description: 'LCU API debugger',
-  },
-  settings: {
-    title: 'Settings',
-    icon: Settings,
-    component: SettingsPage,
-    description: 'App settings',
-  },
+type Page = {
+  label: string;
+  icon: LucideIcon;
+  group: 'Play' | 'Progress' | 'Account';
+  component?: ComponentType;
+  requiresAccount?: boolean;
 };
 
-export const pageKeys = Object.keys(pages) as (keyof typeof pages)[];
+export const pages = {
+  dashboard: { label: 'Overview', icon: LayoutGrid, group: 'Play', component: lazy(() => import('@/pages/dashboard')) },
+  matches: { label: 'Match Activity', icon: Activity, group: 'Play', component: lazy(() => import('@/pages/matches')) },
+  lobby: { label: 'Live Lobby', icon: Users, group: 'Play', component: lazy(() => import('@/pages/lobby')), requiresAccount: true },
+  builds: { label: 'Builds', icon: FlaskConical, group: 'Play', component: lazy(() => import('@/pages/builds')), requiresAccount: true },
+  randomizer: { label: 'Randomizer', icon: Shuffle, group: 'Play', component: lazy(() => import('@/pages/randomizer')) },
+  teams: { label: 'Region Builder', icon: Flag, group: 'Play', component: lazy(() => import('@/pages/teams')) },
+  mastery: { label: 'Mastery', icon: ChartNoAxesCombined, group: 'Progress', component: lazy(() => import('@/pages/mastery')) },
+  challenges: { label: 'Challenges', icon: Trophy, group: 'Progress', component: lazy(() => import('@/pages/challenges')) },
+  champion: { label: 'Champions', icon: Swords, group: 'Progress', component: lazy(() => import('@/pages/champion')) },
+  eternals: { label: 'Eternals', icon: Gem, group: 'Progress', component: lazy(() => import('@/pages/eternals')) },
+  skins: { label: 'Skins', icon: Layers3, group: 'Progress', component: lazy(() => import('@/pages/skins')) },
+  profile: { label: 'Profile', icon: CircleUserRound, group: 'Account', component: lazy(() => import('@/pages/profile')), requiresAccount: true },
+  accounts: { label: 'Accounts', icon: Shield, group: 'Account', component: lazy(() => import('@/pages/accounts')) },
+  settings: { label: 'Settings', icon: Settings, group: 'Account' },
+  debug: { label: 'Diagnostics', icon: Bug, group: 'Account', component: import.meta.env.DEV ? lazy(() => import('@/pages/debug')) : undefined },
+} satisfies Record<string, Page>;
 
+export type PageKey = keyof typeof pages;
+export const groups = ['Play', 'Progress', 'Account'] as const;
+export const navigation = (Object.entries(pages) as [PageKey, Page][])
+  .filter(([key]) => key !== 'debug' || import.meta.env.DEV);
+
+export function getPage(): PageKey {
+  const key = window.location.hash.slice(1);
+  return navigation.find(([page]) => page === key)?.[0] ?? 'dashboard';
+}

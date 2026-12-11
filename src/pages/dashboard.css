@@ -1,0 +1,324 @@
+.overview {
+  display: grid;
+  gap: 1.15rem;
+}
+
+.overview-hero {
+  position: relative;
+  min-height: 15rem;
+  isolation: isolate;
+  display: grid;
+  align-items: center;
+  overflow: hidden;
+  border: 1px solid #2b493e;
+  border-radius: 1rem;
+  background-color: #121b17;
+  background-image: linear-gradient(90deg, #0c1715 3%, #0c1715ed 22%, #0c1715a6 56%, #0c171526 100%), url('/dashboard-gateway.webp');
+  background-size: cover;
+  background-position: center, center 56%;
+}
+
+.overview-hero-content {
+  padding: clamp(1.25rem, 3.5vw, 2.4rem);
+  max-width: 43rem;
+}
+
+.overview-source {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  color: #a7f3cf;
+  font-size: 0.78rem;
+  font-weight: 650;
+  margin-bottom: 0.8rem;
+}
+
+.overview-hero-identity {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+}
+
+.overview-hero-identity img {
+  border-radius: 0.75rem;
+  flex: none;
+  border: 1px solid #7edab275;
+}
+
+.overview-hero h2 {
+  color: #f0fff8;
+  font-size: clamp(1.65rem, 4vw, 3rem);
+  font-weight: 720;
+  letter-spacing: -0.045em;
+  line-height: 1.1;
+  overflow-wrap: anywhere;
+}
+
+.overview-hero-note {
+  margin-top: 0.7rem;
+  color: #bed4ca;
+  font-size: 0.88rem;
+}
+
+.overview-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  margin-top: 1.15rem;
+}
+
+.overview-stats {
+  display: grid;
+  gap: 0.75rem;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.overview-stat {
+  min-height: 6.7rem;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 0.95rem 1rem;
+  min-width: 0;
+}
+
+.overview-stat-label {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.81rem;
+  @apply text-ink-dim;
+}
+
+.overview-stat-label svg {
+  @apply text-accent;
+}
+
+.overview-stat > strong {
+  margin-top: 0.3rem;
+  font-size: 1.35rem;
+  font-weight: 680;
+  letter-spacing: -0.025em;
+  @apply tabular-nums text-ink-bright;
+}
+
+.overview-stat > span {
+  font-size: 0.75rem;
+  @apply text-ink-muted;
+}
+
+.overview-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+.overview-panel {
+  min-width: 0;
+  padding: 1.1rem;
+}
+
+.overview-panel-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.overview-panel-heading a {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.8rem;
+  @apply text-accent;
+}
+
+.overview-panel-heading a:hover {
+  text-decoration: underline;
+}
+
+.overview-panel-empty {
+  margin-top: 0.85rem;
+  @apply text-sm text-ink-muted;
+}
+
+.overview-list {
+  margin-top: 0.7rem;
+}
+
+.overview-list-row {
+  padding: 0.6rem 0;
+  border-bottom: 1px solid #ffffff0f;
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  font-size: 0.8rem;
+}
+
+.overview-list-row:last-child {
+  border-bottom: 0;
+}
+
+.overview-list-row img,
+.overview-match-icon {
+  width: 2rem;
+  height: 2rem;
+  border-radius: 0.45rem;
+  flex: none;
+  object-fit: cover;
+}
+
+.overview-match-icon {
+  display: grid;
+  place-items: center;
+  @apply bg-raised text-ink-muted;
+}
+
+.overview-row-detail {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.overview-row-detail strong,
+.overview-tools strong {
+  display: block;
+  @apply font-semibold text-ink-bright;
+}
+
+.overview-row-detail small,
+.overview-tools small {
+  display: block;
+  @apply text-xs text-ink-muted;
+}
+
+.overview-pin {
+  margin-top: 0.65rem;
+  display: grid;
+  justify-items: start;
+  gap: 0.55rem;
+}
+
+.overview-pin > div {
+  width: 100%;
+}
+
+.overview-pin li button {
+  width: 100%;
+  padding: 0.42rem 0.6rem;
+  border-radius: 0.35rem;
+  text-align: left;
+  @apply text-sm text-ink hover:bg-raised;
+}
+
+.overview-milestones {
+  display: grid;
+  gap: 0.85rem;
+  margin-top: 0.85rem;
+}
+
+.overview-milestones li div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.6rem;
+  @apply text-sm text-ink;
+}
+
+.overview-milestones li div span {
+  flex: none;
+  @apply text-xs text-ink-muted tabular-nums;
+}
+
+.overview-milestones progress {
+  display: block;
+  width: 100%;
+  height: 0.38rem;
+  margin-top: 0.4rem;
+  overflow: hidden;
+  border: 0;
+  border-radius: 1rem;
+  @apply bg-raised accent-accent;
+}
+
+.overview-milestones progress::-webkit-progress-bar { @apply bg-raised; }
+.overview-milestones progress::-webkit-progress-value { @apply rounded-full bg-accent; }
+
+.overview-trend {
+  margin-top: 0.8rem;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.overview-trend-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.35rem 0.7rem;
+}
+
+.overview-trend-summary strong {
+  @apply text-xl text-ink-bright font-semibold tabular-nums;
+}
+
+.overview-trend-summary span,
+.overview-trend-dates {
+  @apply text-xs text-ink-muted;
+}
+
+.overview-trend-bars {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  column-gap: clamp(2px, 0.65vw, 9px);
+  height: 4.2rem;
+  padding: 0.35rem 0;
+  @apply border-b border-line;
+}
+
+.overview-trend-bars i {
+  flex: 1;
+  min-width: 1px;
+  max-width: 2rem;
+  border-radius: 0.25rem 0.25rem 0 0;
+  @apply bg-accent/70;
+}
+
+.overview-trend-bars i:last-child {
+  @apply bg-accent;
+}
+
+.overview-trend-dates {
+  display: flex;
+  justify-content: space-between;
+}
+
+.overview-tools {
+  display: grid;
+  gap: 0.6rem;
+  margin-top: 0.85rem;
+}
+
+.overview-tools a {
+  display: grid;
+  align-items: center;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 0.65rem;
+  padding: 0.75rem;
+  border-radius: 0.55rem;
+  @apply bg-raised text-sm text-accent hover:bg-overlay;
+}
+
+@media (max-width: 850px) {
+  .overview-columns { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 1120px) {
+  .overview-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 560px) {
+  .overview-stats { grid-template-columns: minmax(0, 1fr); }
+}

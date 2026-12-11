@@ -1,285 +1,223 @@
-import { useState, useEffect } from 'react';
-import {
-  LayoutDashboard, Users, Trophy, Swords, Flame, Star,
-  Palette, Wrench, Globe, UserPen, Bug, Settings, UserCircle,
-  RefreshCw, WifiOff, Copy, Check, Shuffle,
-} from 'lucide-react';
-import { useLcu } from './hooks/useLcu';
-import { useUpdater } from './hooks/useUpdater';
-import { pages } from './pages_config';
-import { getRankedStats } from './lib/lcu-api';
+import { Suspense, useEffect, useRef, useState } from 'react';
+import { ArrowDownToLine, ArrowUpRight, Check, ChevronRight, Copy, Radio, RefreshCw, Search, Unplug, X, Zap } from 'lucide-react';
+import { LcuContext, useLcu, useLcuConnection } from '@/hooks/useLcu';
+import { TrackingContext, useTrackingState } from '@/hooks/useTracking';
+import { useUpdater } from '@/hooks/useUpdater';
+import { getProfileIconUrl } from '@/lib/lcu-api';
+import { readSettings, SETTINGS_KEY } from '@/lib/settings';
+import type { AppSettings } from '@/lib/types';
+import { getPage, groups, navigation, pages, type PageKey } from './pages_config';
+import SettingsPage from './pages/settings';
+import './App.css';
 
-type PageKey = keyof typeof pages;
-
-const NAV_ITEMS: { key: PageKey; icon: React.ElementType; label: string; group: string }[] = [
-  { key: 'dashboard',  icon: LayoutDashboard, label: 'Dashboard',   group: 'Overview' },
-  { key: 'lobby',      icon: Users,           label: 'Lobby',        group: 'Overview' },
-  { key: 'challenges', icon: Trophy,           label: 'Challenges',   group: 'Progress' },
-  { key: 'mastery',    icon: Flame,            label: 'Mastery',      group: 'Progress' },
-  { key: 'champion',   icon: Swords,           label: 'Champion',     group: 'Progress' },
-  { key: 'eternals',   icon: Star,             label: 'Eternals',     group: 'Progress' },
-  { key: 'randomizer', icon: Shuffle,          label: 'Randomizer',   group: 'Fun Tools' },
-  { key: 'teams',      icon: Globe,            label: 'Regions',      group: 'Community' },
-  { key: 'profile',    icon: UserPen,          label: 'Profile',      group: 'Community' },
-  { key: 'accounts',   icon: UserCircle,       label: 'Accounts',     group: 'Community' },
-  { key: 'debug',      icon: Bug,              label: 'Debug',        group: 'Tools' },
-  { key: 'settings',   icon: Settings,         label: 'Settings',     group: 'Tools' },
-];
-
-const GROUPS = ['Overview', 'Progress', 'Community', 'Fun Tools', 'Tools'];
-
-const TIER_C: Record<string, string> = {
-  IRON: '#6B6B6B', BRONZE: '#CD7F32', SILVER: '#C0C8D4', GOLD: '#C89B3C',
-  PLATINUM: '#4E9996', EMERALD: '#10D48A', DIAMOND: '#576BCE', MASTER: '#9D48E0',
-  GRANDMASTER: '#E84057', CHALLENGER: '#F4C874',
-};
-
-const TIER_ALIASES: Record<string, keyof typeof TIER_C> = {
-  I: 'IRON',
-  B: 'BRONZE',
-  S: 'SILVER',
-  G: 'GOLD',
-  P: 'PLATINUM',
-  E: 'EMERALD',
-  D: 'DIAMOND',
-  M: 'MASTER',
-  GM: 'GRANDMASTER',
-  C: 'CHALLENGER',
-};
-
-function normalizeTier(tier: unknown): keyof typeof TIER_C {
-  const raw = String(tier ?? 'IRON').trim().toUpperCase();
-  return TIER_ALIASES[raw] ?? (raw as keyof typeof TIER_C);
-}
-
-function RankCrest({ tier }: { tier: string }) {
-  const normalized = normalizeTier(tier);
-  const [failed, setFailed] = useState(false);
-
-  if (failed) {
-    return <span className="text-[10px] font-bold">{normalized.charAt(0)}</span>;
-  }
+function PageSearch({ dialog }: { dialog: React.RefObject<HTMLDialogElement | null> }) {
+  const [query, setQuery] = useState('');
+  const input = useRef<HTMLInputElement>(null);
+  const results = navigation.filter(([, page]) =>
+    `${page.label} ${page.group}`.toLowerCase().includes(query.trim().toLowerCase()),
+  );
 
   return (
-    <img
-      src={`https://raw.communitydragon.org/latest/plugins/rcp-fe-lol-shared-components/global/default/images/${normalized.toLowerCase()}.png`}
-      alt={normalized}
-      className="w-7 h-7 object-contain"
-      onError={() => setFailed(true)}
-    />
+    <dialog
+      ref={dialog}
+      className="page-search"
+      aria-label="Go to a page"
+      onClose={() => setQuery('')}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' && event.target === input.current && results[0]) {
+          window.location.hash = results[0][0];
+          dialog.current?.close();
+        }
+      }}
+    >
+      <div className="search-field">
+        <Search size={19} />
+        <input ref={input} autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Go to a page…" aria-label="Find a page" />
+        <button type="button" className="icon-button" aria-label="Close search" onClick={() => dialog.current?.close()}><X size={18} /></button>
+      </div>
+      <ul className="search-results">
+        {results.map(([key, { label, icon: Icon, group }]) => (
+          <li key={key}>
+            <a href={`#${key}`} onClick={() => dialog.current?.close()}>
+              <Icon size={17} /> <span>{label}</span> <small>{group}</small> <ArrowUpRight size={14} />
+            </a>
+          </li>
+        ))}
+        {results.length === 0 && <li className="p-4 text-sm text-ink-dim">No matching pages.</li>}
+      </ul>
+    </dialog>
   );
 }
 
-function tierLabel(tier: string, div: string, lp: number) {
-  const t = tier.charAt(0) + tier.slice(1).toLowerCase();
-  if (['MASTER', 'GRANDMASTER', 'CHALLENGER'].includes(tier)) return `${t} ${lp} LP`;
-  return `${t} ${div}`;
+export default function App() {
+  const [settings, setSettings] = useState(readSettings);
+  const connection = useLcuConnection(settings.refreshInterval * 1000, settings.autoConnect);
+  const saveSettings = (next: AppSettings) => {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
+    setSettings(next);
+  };
+  return (
+    <LcuContext.Provider value={connection}>
+      <AppShell settings={settings} saveSettings={saveSettings} />
+    </LcuContext.Provider>
+  );
 }
 
-export default function App() {
-  const [activePage, setActivePage] = useState<PageKey>('dashboard');
+function AppShell({ settings, saveSettings }: { settings: AppSettings; saveSettings: (next: AppSettings) => void }) {
+  const [activePage, setActivePage] = useState<PageKey>(getPage);
+  const [clipboardStatus, setClipboardStatus] = useState('');
   const { connected, summoner, loading, refresh } = useLcu();
-  const updater = useUpdater();
-  const [copied, setCopied] = useState(false);
-  const [soloRank, setSoloRank] = useState<any>(null);
-  const [flexRank, setFlexRank] = useState<any>(null);
+  const tracking = useTrackingState();
+  const updater = useUpdater(settings.releaseChannel);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const viewport = useRef<HTMLElement>(null);
+  const railNav = useRef<HTMLElement>(null);
+  const shouldFocusPage = useRef(false);
 
-  // Fetch ranked for sidebar
   useEffect(() => {
-    if (!connected) return;
-    getRankedStats().then((r) => {
-      const queues = r?.queues ?? [];
-      if (Array.isArray(queues)) {
-        const sq = queues.find((q: any) => q.queueType === 'RANKED_SOLO_5x5');
-        const fq = queues.find((q: any) => q.queueType === 'RANKED_FLEX_SR');
-        if (sq?.tier && sq.tier !== 'NONE') setSoloRank(sq);
-        else setSoloRank(null);
-        if (fq?.tier && fq.tier !== 'NONE') setFlexRank(fq);
-        else setFlexRank(null);
+    const navigate = () => {
+      shouldFocusPage.current = true;
+      setActivePage(getPage());
+    };
+    const searchShortcut = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        if (!dialog.current?.open) dialog.current?.showModal();
       }
-    });
-  }, [connected]);
+    };
+    window.addEventListener('hashchange', navigate);
+    window.addEventListener('keydown', searchShortcut);
+    return () => {
+      window.removeEventListener('hashchange', navigate);
+      window.removeEventListener('keydown', searchShortcut);
+    };
+  }, []);
 
-  const handleCopyName = () => {
-    if (!summoner?.displayName) return;
-    const text = summoner.gameName
-      ? `${summoner.gameName}#${summoner.tagLine ?? ''}`
-      : summoner.displayName;
-    navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
+  useEffect(() => {
+    viewport.current?.scrollTo(0, 0);
+    railNav.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    if (shouldFocusPage.current) {
+      heading.current?.focus({ preventScroll: true });
+      shouldFocusPage.current = false;
+    }
+  }, [activePage]);
+
+  useEffect(() => {
+    if (!clipboardStatus) return;
+    const timeout = window.setTimeout(() => setClipboardStatus(''), 2200);
+    return () => window.clearTimeout(timeout);
+  }, [clipboardStatus]);
+
+  const accountName = summoner?.gameName || summoner?.displayName || '';
+  const riotId = summoner?.tagLine ? `${accountName}#${summoner.tagLine}` : accountName;
+  const copyRiotId = async () => {
+    try {
+      await navigator.clipboard.writeText(riotId);
+      setClipboardStatus('Riot ID copied');
+    } catch {
+      setClipboardStatus('Clipboard unavailable');
+    }
   };
 
-  const ActivePage = pages[activePage]?.component;
+  const [, page] = navigation.find(([key]) => key === activePage) ?? navigation[0];
+  const ActivePage = page.component;
+  const showConnectionState = page.requiresAccount && !summoner;
+  const updateAvailable = ['available', 'downloading', 'installing', 'restarting'].includes(updater.status.kind);
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-abyss">
-      {/* ── Sidebar ── */}
-      <aside className="w-56 flex-shrink-0 flex flex-col h-full border-r border-white/[0.05] bg-dark/60">
-        {/* Logo */}
-        <div className="px-4 pt-5 pb-4">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg flex items-center justify-center text-void font-bold text-sm flex-shrink-0"
-              style={{ background: 'linear-gradient(135deg, #C89B3C, #E8C96A)' }}>SL</div>
-            <div>
-              <p className="text-sm font-bold text-ink-bright leading-tight">SuperLeague</p>
-              <p className="text-[10px] text-ink-ghost leading-tight">Companion</p>
-            </div>
+    <TrackingContext.Provider value={tracking}>
+      <div className="app-shell">
+        <aside className="app-rail">
+          <a className="app-brand" href="#dashboard" aria-label="SuperLeague overview">
+            <span className="brand-mark"><Zap size={19} fill="currentColor" /></span>
+            <span className="rail-label">Super<span>League</span></span>
+          </a>
+          <nav aria-label="Main navigation" className="app-nav" ref={railNav}>
+            {groups.map(group => (
+              <section key={group} aria-label={group}>
+                <p className="nav-group">{group}</p>
+                {navigation.filter(([, item]) => item.group === group).map(([key, { label, icon: Icon }]) => (
+                  <a
+                    className="nav-item"
+                    key={key}
+                    href={`#${key}`}
+                    aria-label={label}
+                    aria-current={key === activePage ? 'page' : undefined}
+                    title={label}
+                  >
+                    <Icon size={16} aria-hidden="true" />
+                    <span className="rail-label">{label}</span>
+                  </a>
+                ))}
+              </section>
+            ))}
+          </nav>
+          <div className="rail-bottom">
+            {summoner ? (
+              <button type="button" onClick={copyRiotId} className="rail-account" title="Copy Riot ID" aria-label={`${accountName}${summoner.tagLine ? ` #${summoner.tagLine} ·` : ''} Level ${summoner.summonerLevel}, copy Riot ID`}>
+                <img src={getProfileIconUrl(summoner.profileIconId)} alt="" />
+                <span className="rail-label">
+                  <strong>{accountName}</strong>
+                  <small>{summoner.tagLine ? `#${summoner.tagLine} · ` : ''}Level {summoner.summonerLevel}</small>
+                </span>
+                <span className="rail-label">{clipboardStatus === 'Riot ID copied' ? <Check size={14} /> : <Copy size={14} />}</span>
+              </button>
+            ) : <a className="rail-account" href="#settings" title="Connection settings"><Radio size={18} /><span className="rail-label">League Client</span></a>}
+            <span className="sr-only" role="status">{clipboardStatus}</span>
           </div>
-        </div>
+        </aside>
 
-        <div className="divider mx-4" />
-
-        {/* Navigation */}
-        <nav className="flex-1 overflow-y-auto no-scrollbar px-2 py-3 space-y-5">
-          {GROUPS.map((group) => {
-            const items = NAV_ITEMS.filter(i => i.group === group);
-            return (
-              <div key={group}>
-                <p className="section-heading px-3 mb-1.5">{group}</p>
-                <div className="space-y-0.5">
-                  {items.map(({ key, icon: Icon, label }) => (
-                    <button key={key} onClick={() => setActivePage(key)}
-                      className={`nav-link w-full text-left ${activePage === key ? 'active' : ''}`}>
-                      <Icon size={15} className="flex-shrink-0" />
-                      <span>{label}</span>
-                    </button>
-                  ))}
-                </div>
+        <div className="app-workspace">
+          <header className="app-topbar">
+            <div className="app-crumb"><span>{page.group}</span><ChevronRight size={13} /><span>{page.label}</span></div>
+            <div className="topbar-actions">
+              <button type="button" className="topbar-search" aria-keyshortcuts="Control+k Meta+k" aria-label="Go to a page Ctrl K" onClick={() => dialog.current?.showModal()}>
+                <Search size={15} /><span>Go to a page</span>{' '}<kbd aria-hidden="true">Ctrl K</kbd>
+              </button>
+              {updateAvailable && (
+                <a className="icon-button update-link" href="#settings" title="App update available" aria-label="App update available">
+                  <ArrowDownToLine size={17} />
+                </a>
+              )}
+              <div className="connection-control">
+                <span role="status" className={connected ? 'is-online' : ''}>
+                  <i aria-hidden="true" />
+                  {loading ? 'Connecting…' : connected ? 'Client connected' : 'Client offline'}
+                </span>
+                <button type="button" className="icon-button" aria-label="Reconnect to League" title="Reconnect to League" disabled={loading} onClick={refresh}>
+                  <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+                </button>
               </div>
-            );
-          })}
-        </nav>
-
-        {/* ── Bottom: Connection + Summoner ── */}
-        <div className="divider mx-4" />
-        <div className="p-3 space-y-2">
-          {/* Connection status */}
-          <div className={`flex items-center justify-between rounded-lg px-3 py-1.5 ${connected ? 'bg-emerald/8' : 'bg-white/[0.03]'}`}>
-            <div className="flex items-center gap-2">
-              <span className={`status-dot ${connected ? 'online' : 'offline'}`} />
-              <span className={`text-[10px] font-medium ${connected ? 'text-emerald' : 'text-ink-ghost'}`}>
-                {loading ? 'Connecting…' : connected ? 'Connected' : 'Disconnected'}
-              </span>
             </div>
-            <button onClick={refresh} className="text-ink-ghost hover:text-ink transition-colors" title="Refresh">
-              <RefreshCw size={11} className={loading ? 'animate-spin' : ''} />
-            </button>
-          </div>
+          </header>
 
-          {/* Summoner card: icon + name#tag inline + level + rank */}
-          {connected && summoner && (
-            <div className="rounded-lg bg-white/[0.03] p-2.5 group cursor-pointer" onClick={handleCopyName}>
-              <div className="flex items-center gap-2.5">
-                <img
-                  src={`https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/v1/profile-icons/${summoner.profileIconId ?? 29}.jpg`}
-                  alt="" className="w-9 h-9 rounded-full object-cover border border-gold/20 flex-shrink-0"
-                  onError={(e) => { (e.target as HTMLImageElement).style.opacity = '0.3'; }}
-                />
-                <div className="flex-1 min-w-0">
-                  {/* Name#Tag inline */}
-                  <div className="flex items-center gap-0.5">
-                    <span className="text-xs font-semibold text-ink-bright truncate">
-                      {summoner.gameName ?? summoner.displayName}
-                    </span>
-                    {summoner.tagLine && (
-                      <span className="text-[10px] text-ink-ghost">#{summoner.tagLine}</span>
-                    )}
-                    <span className="ml-auto opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0">
-                      {copied ? <Check size={10} className="text-emerald" /> : <Copy size={10} className="text-ink-ghost" />}
-                    </span>
-                  </div>
-                  {/* Level */}
-                  <p className="text-[10px] text-ink-ghost">Level {summoner.summonerLevel}</p>
-                </div>
-              </div>
-              {/* Rank badges */}
-              {(soloRank || flexRank) && (
-                <div className="space-y-1.5 mt-2">
-                  {soloRank && (() => {
-                    const tier = normalizeTier(soloRank.tier);
-                    const total = (soloRank.wins ?? 0) + (soloRank.losses ?? 0);
-                    const wr = total > 0 ? Math.round(((soloRank.wins ?? 0) / total) * 100) : 0;
-                    return (
-                      <div className="flex items-center gap-2 px-2 py-1.5 rounded"
-                        style={{ background: `${TIER_C[tier] ?? '#5B5A56'}10`, border: `1px solid ${TIER_C[tier] ?? '#5B5A56'}25` }}>
-                        <div className="w-8 h-8 rounded-md flex items-center justify-center flex-shrink-0"
-                          style={{ background: `${TIER_C[tier]}25`, color: TIER_C[tier] }}>
-                          <RankCrest tier={tier} />
-                        </div>
-                        <div className="min-w-0">
-                          <p className="text-[9px] uppercase tracking-wider text-ink-ghost">Solo/Duo</p>
-                          <p className="text-[10px] font-medium truncate" style={{ color: TIER_C[tier] }}>
-                            {tierLabel(tier, soloRank.division ?? '', soloRank.leaguePoints ?? 0)} · {wr}% WR
-                          </p>
-                        </div>
-                      </div>
-                    );
-                  })()}
-
-                  {flexRank && (() => {
-                    const tier = normalizeTier(flexRank.tier);
-                    const total = (flexRank.wins ?? 0) + (flexRank.losses ?? 0);
-                    const wr = total > 0 ? Math.round(((flexRank.wins ?? 0) / total) * 100) : 0;
-                    return (
-                      <div className="flex items-center gap-2 px-2 py-1.5 rounded"
-                        style={{ background: `${TIER_C[tier] ?? '#5B5A56'}10`, border: `1px solid ${TIER_C[tier] ?? '#5B5A56'}25` }}>
-                        <div className="w-8 h-8 rounded-md flex items-center justify-center flex-shrink-0"
-                          style={{ background: `${TIER_C[tier]}25`, color: TIER_C[tier] }}>
-                          <RankCrest tier={tier} />
-                        </div>
-                        <div className="min-w-0">
-                          <p className="text-[9px] uppercase tracking-wider text-ink-ghost">Flex</p>
-                          <p className="text-[10px] font-medium truncate" style={{ color: TIER_C[tier] }}>
-                            {tierLabel(tier, flexRank.division ?? '', flexRank.leaguePoints ?? 0)} · {wr}% WR
-                          </p>
-                        </div>
-                      </div>
-                    );
-                  })()}
-                </div>
+          <main className="app-scroll" ref={viewport}>
+            <div className="app-page">
+              <h1 className="app-page-title" tabIndex={-1} ref={heading}>{pages[activePage].label}</h1>
+              {showConnectionState ? (
+                <section className="card connection-empty">
+                  <Unplug size={24} className="text-accent" />
+                  <h2>{loading ? 'Connecting to League' : connected ? 'Waiting for your account' : 'League client is offline'}</h2>
+                  <p>{connected ? 'Sign in to League of Legends to load this page.' : 'Open League of Legends and sign in to load this page.'}</p>
+                  <button type="button" className="btn-ghost" onClick={refresh} disabled={loading}><RefreshCw size={15} /> Reconnect</button>
+                </section>
+              ) : (
+                <Suspense fallback={<p role="status" className="p-6 text-ink-dim">Loading {page.label.toLowerCase()}…</p>}>
+                  {activePage === 'settings' ? (
+                    <SettingsPage settings={settings} save={saveSettings} updater={updater} />
+                  ) : ActivePage && (
+                    <ActivePage key={page.requiresAccount
+                      ? `${activePage}:${summoner?.puuid ?? summoner?.summonerId ?? 'offline'}`
+                      : activePage} />
+                  )}
+                </Suspense>
               )}
             </div>
-          )}
+          </main>
         </div>
-      </aside>
-
-      {/* ── Main ── */}
-      <main className="flex-1 flex flex-col h-full overflow-hidden">
-        <header className="flex items-center justify-between px-6 py-3.5 border-b border-white/[0.05] bg-dark/40 flex-shrink-0">
-          <div>
-            <h1 className="text-base font-semibold text-ink-bright">{pages[activePage]?.title}</h1>
-            <p className="text-xs text-ink-muted">{pages[activePage]?.description}</p>
-          </div>
-          <div className="flex items-center gap-2">
-            {updater.status === 'checking' && (
-              <div className="flex items-center gap-2 text-xs text-ink-ghost bg-white/[0.04] border border-white/[0.06] px-3 py-1.5 rounded-lg">
-                <RefreshCw size={12} className="animate-spin" /> Checking for updates
-              </div>
-            )}
-            {updater.status === 'downloading' && (
-              <div className="flex items-center gap-2 text-xs text-gold bg-gold/10 border border-gold/20 px-3 py-1.5 rounded-lg">
-                <RefreshCw size={12} className="animate-spin" /> Updating to {updater.version}
-              </div>
-            )}
-            {updater.status === 'error' && (
-              <div className="flex items-center gap-2 text-xs text-ruby bg-ruby/10 border border-ruby/20 px-3 py-1.5 rounded-lg">
-                <Bug size={12} /> Update check failed
-              </div>
-            )}
-            {!connected && !loading && (
-              <div className="flex items-center gap-2 text-xs text-ruby bg-ruby/10 border border-ruby/20 px-3 py-1.5 rounded-lg">
-                <WifiOff size={12} /> League client not detected
-              </div>
-            )}
-          </div>
-        </header>
-        <div className="flex-1 overflow-hidden">
-          <div key={activePage} className="h-full overflow-y-auto animate-fade-in">
-            {ActivePage ? <ActivePage /> : <div className="p-6 text-ink-ghost">Page not found</div>}
-          </div>
-        </div>
-      </main>
-    </div>
+        <PageSearch dialog={dialog} />
+      </div>
+    </TrackingContext.Provider>
   );
 }

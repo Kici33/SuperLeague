@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Bug, Send, Copy, Check } from 'lucide-react';
-import { lcuRequest } from '@/lib/lcu-api';
+import { invoke } from '@tauri-apps/api/core';
 import type { LcuResponse } from '@/lib/types';
 
 const QUICK_ENDPOINTS = [
@@ -8,7 +8,6 @@ const QUICK_ENDPOINTS = [
   { label: 'Ranked Stats',    method: 'GET', endpoint: '/lol-ranked/v1/current-ranked-stats' },
   { label: 'Challenges',      method: 'GET', endpoint: '/lol-challenges/v1/challenges/local-player/' },
   { label: 'Lobby',           method: 'GET', endpoint: '/lol-lobby/v2/lobby/members' },
-  { label: 'Owned Skins',     method: 'GET', endpoint: '/lol-champions/v1/inventories/local-player/skins-minimal' },
   { label: 'Match History',   method: 'GET', endpoint: '/lol-match-history/v1/products/lol/current-summoner/matches' },
 ];
 
@@ -21,14 +20,24 @@ export default function Debug() {
   const [copied, setCopied] = useState(false);
 
   const handleSend = async () => {
+    let payload: unknown;
+    try {
+      payload = body.trim() ? JSON.parse(body) : undefined;
+    } catch {
+      setResponse({ status: 0, body: 'Enter a valid JSON request body.', headers: {} });
+      return;
+    }
+
     setLoading(true);
-    const res = await lcuRequest({
-      method: method as any,
-      endpoint,
-      body: body || undefined,
-    });
-    setResponse(res);
-    setLoading(false);
+    try {
+      setResponse(await invoke<LcuResponse>('lcu_request', {
+        request: { method, endpoint, body: payload, diagnostic: true },
+      }));
+    } catch {
+      setResponse({ status: 0, body: 'League client diagnostics are unavailable.', headers: {} });
+    } finally {
+      setLoading(false);
+    }
   };
 
   const handleCopy = () => {

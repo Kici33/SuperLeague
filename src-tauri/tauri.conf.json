@@ -1,6 +1,6 @@
 {
   "productName": "super-league",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "identifier": "com.superleague.app",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -11,22 +11,22 @@
   "app": {
     "windows": [
       {
-        "title": "super-league",
-        "width": 1080,
-        "height": 960
+        "title": "SuperLeague",
+        "width": 1220,
+        "height": 860,
+        "minWidth": 740,
+        "minHeight": 560
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost https://raw.communitydragon.org https://ddragon.leagueoflegends.com https://superleague.kcorporation.org; img-src 'self' data: https://raw.communitydragon.org https://ddragon.leagueoflegends.com; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'"
     }
   },
   "plugins": {
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEI5RjdDODMzQjYyODEyRjMKUldUekVpaTJNOGozdWFFSnEwUHZFNG9acGRhY2tZUWRXbjhJcHRSNVRPTjZYdkNKcm8wZEVDTnEK",
-      "endpoints": [
-        "https://github.com/Kici33/SuperLeague/releases/download/{{target}}/latest.json",
-        "https://github.com/Kici33/SuperLeague/releases/latest/download/latest.json"
-      ]
+      "requireSignedVersion": true,
+      "endpoints": ["https://github.com/Kici33/SuperLeague/releases/latest/download/latest.json"]
     }
   },
   "bundle": {
