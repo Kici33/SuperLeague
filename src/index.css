@@ -17,6 +17,12 @@
     text-rendering: optimizeLegibility;
   }
 
+  @media (min-width: 1440px) and (min-height: 900px) {
+    html {
+      font-size: clamp(100%, min(1.1112vw, 1.7778vh), 135%);
+    }
+  }
+
   body {
     @apply bg-abyss text-ink font-sans;
     overflow: hidden;

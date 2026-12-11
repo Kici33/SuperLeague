@@ -1,8 +1,8 @@
 .app-shell {
   --page-gutter: clamp(18px, 2.45vw, 36px);
   --content-limit: 1560px;
-  --rail-width: 204px;
-  --topbar-height: 60px;
+  --rail-width: 12.75rem;
+  --topbar-height: 3.75rem;
   display: grid;
   grid-template-columns: var(--rail-width) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
@@ -23,7 +23,7 @@
   align-items: center;
   gap: 11px;
   padding-inline: 16px;
-  font-size: 17px;
+  font-size: 1.0625rem;
   font-weight: 720;
   letter-spacing: -0.035em;
   @apply text-ink-bright;
@@ -56,7 +56,7 @@
 .nav-group {
   margin: 0 0 5px;
   padding-inline: 10px;
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-weight: 650;
   line-height: 1.4;
   @apply text-ink-ghost;
@@ -66,9 +66,9 @@
   display: flex;
   align-items: center;
   gap: 9px;
-  min-height: 35px;
+  min-height: 2.1875rem;
   padding: 6px 9px;
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-weight: 550;
   white-space: nowrap;
   border: 1px solid transparent;
