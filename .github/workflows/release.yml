@@ -100,7 +100,7 @@ jobs:
           @{ bundle = @{ windows = @{ wix = @{ version = $env:WIX_VERSION } } } } |
             ConvertTo-Json -Depth 5 -Compress | Set-Content -LiteralPath 'src-tauri/ci-beta-wix.json'
       - name: Build and attach signed updater assets
-        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
+        uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # action-v1.0.1
         env:
           GITHUB_TOKEN: ${{ github.token }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
